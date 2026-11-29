@@ -227,9 +227,10 @@ extension PanelController {
 
   /// Drops deleted wallpapers from the favorites.
   func forgetFavorites(_ ids: [String]) throws {
-    guard ids.contains(where: favoriteIDs.contains) else { return }
-    favoriteIDs.subtract(ids)
-    try PanelPreferences.saveFavorites(favoriteIDs, in: defaults)
+    let remaining = favoriteIDs.subtracting(ids)
+    guard remaining != favoriteIDs else { return }
+    try PanelPreferences.saveFavorites(remaining, in: defaults)
+    favoriteIDs = remaining
   }
 
   /// `reveal`: selects the wallpaper's folder in Finder.

@@ -29,10 +29,13 @@ enum WallpaperDeletionService {
         let folder = try wallpaperURL(id: id, library: library)
         try recycle(folder)
         derivedVideos.removeCopies(under: folder)
+        try forgetSceneStorage(id: id, sceneStorage: sceneStorage)
+    }
+
+    static func forgetSceneStorage(id: String, sceneStorage: URL = ClientPaths.sceneStorageURL) throws {
         let storage = sceneStorage.appendingPathComponent(id, isDirectory: true)
-        if FileManager.default.fileExists(atPath: storage.path) {
-            try FileManager.default.removeItem(at: storage)
-        }
+        do { try FileManager.default.removeItem(at: storage) }
+        catch CocoaError.fileNoSuchFile {}
     }
 
     private static func failure(_ message: String) -> NSError {
