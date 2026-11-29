@@ -109,6 +109,42 @@ final class MenuBarEnergyMeterTests: XCTestCase {
     XCTAssertNil(defaults.object(forKey: MenuBarEnergyPreference.defaultsKey), "the default is saved as no value")
     XCTAssertEqual(posts, 2)
   }
+
+  func testHidingTheMenuBarIconSavesAsFalseNotifiesAndStopsIconEnergyReading() throws {
+    let defaults = try TemporaryDefaults.make(for: self).defaults
+    let center = NotificationCenter()
+    var posts = 0
+    let observer = center.addObserver(
+      forName: MenuBarIconVisibility.didChangeNotification, object: nil, queue: nil
+    ) { _ in posts += 1 }
+    defer { center.removeObserver(observer) }
+
+    XCTAssertTrue(MenuBarIconVisibility.isShown(in: defaults), "Shown until turned off")
+    MenuBarEnergyPreference.save(true, in: defaults, center: center)
+    XCTAssertTrue(MenuBarEnergyPreference.showsOnIcon(in: defaults))
+
+    MenuBarIconVisibility.save(false, in: defaults, center: center)
+    XCTAssertFalse(MenuBarIconVisibility.isShown(in: defaults))
+    XCTAssertEqual(defaults.object(forKey: MenuBarIconVisibility.defaultsKey) as? Bool, false)
+    XCTAssertFalse(
+      MenuBarEnergyPreference.showsOnIcon(in: defaults),
+      "Hiding the icon stops background energy metering for the menu bar")
+    XCTAssertTrue(
+      MenuBarEnergyPreference.isOn(in: defaults),
+      "Hiding the icon keeps the user's energy-use choice for when it returns")
+
+    let meter = MenuBarEnergyMeter(
+      monitor: EnergyUsageMonitor(source: NoSample()),
+      showsInMenuBar: MenuBarEnergyPreference.showsOnIcon(in: defaults))
+    defer { meter.stop() }
+    XCTAssertFalse(meter.isMeasuring, "No background timer starts while the menu bar icon is hidden")
+
+    MenuBarIconVisibility.save(true, in: defaults, center: center)
+    XCTAssertTrue(MenuBarIconVisibility.isShown(in: defaults))
+    XCTAssertNil(defaults.object(forKey: MenuBarIconVisibility.defaultsKey), "the default is saved as no value")
+    XCTAssertTrue(MenuBarEnergyPreference.showsOnIcon(in: defaults))
+    XCTAssertEqual(posts, 2)
+  }
 }
 
 /// A source the meter's own loop can call without adding readings to the ones a test records.

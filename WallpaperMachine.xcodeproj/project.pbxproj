@@ -197,6 +197,7 @@
 		25B1CDA59B7EF5E05FB3493A /* PanelPropertyFilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BE3EDF9E66D87E8A78D4DF7 /* PanelPropertyFilesTests.swift */; };
 		2600CA761EA04A74898D63CD /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CE53CC2783A295DBDA1A94CC /* Assets.xcassets */; };
 		260DE18A0D5A344B279889F4 /* PropertyPreviewScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F91EE79260AD11A7C6AF6581 /* PropertyPreviewScheduler.swift */; };
+		26830984B2569C0082221CC9 /* MenuBarIconVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA6B039F71629C848BF966CD /* MenuBarIconVisibility.swift */; };
 		26A6F47DACF50DB23258E04E /* LetterboxDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07912BE45DAC76DCD128B083 /* LetterboxDetector.swift */; };
 		26D379E659639596D6C4FED0 /* DirectoryWatcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE4D876B0194DBDF0824EDF7 /* DirectoryWatcherTests.swift */; };
 		274B8879F0DC7AECB9537019 /* LockScreenSourceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58BFFF8B6EE22D71B4CE81A6 /* LockScreenSourceModels.swift */; };
@@ -2178,6 +2179,7 @@
 		A9F33402C96561019CAF61FC /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		AA0191D9FF7E92D9FEF9260D /* VideoImportPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoImportPreviewTests.swift; sourceTree = "<group>"; };
 		AA2C3F73A1D7B3B3166D9702 /* PixivDownloadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixivDownloadQueue.swift; sourceTree = "<group>"; };
+		AA6B039F71629C848BF966CD /* MenuBarIconVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarIconVisibility.swift; sourceTree = "<group>"; };
 		AA822E8954C5E3DB1D380E56 /* SystemMediaEventCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemMediaEventCodec.swift; sourceTree = "<group>"; };
 		AA9229072BD157732B7D47C6 /* PanelPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelPreferences.swift; sourceTree = "<group>"; };
 		AAF02A3FA12DA36B5F1C3BCF /* PanelShellActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelShellActionsTests.swift; sourceTree = "<group>"; };
@@ -2964,6 +2966,7 @@
 				72AB832082023526C83BA56B /* AutomationStatusWriter.swift */,
 				AE09959F484237BC54310087 /* GlobalHotKeys.swift */,
 				EE3937B8067DB862EBDEAE3B /* HotKeyPreferences.swift */,
+				AA6B039F71629C848BF966CD /* MenuBarIconVisibility.swift */,
 				693B93D2BEC6B3BF3229C183 /* PresentationModeController.swift */,
 				01CDB9FFC906F852C3A62834 /* SolarLocationTracker.swift */,
 				C0C70BFC30AEB0EA2F9651F5 /* StatusItemClick.swift */,
@@ -5612,6 +5615,7 @@
 				4A33AD7BC8080C01F0B301CB /* MediaTimerScheduler.swift in Sources */,
 				8662E6923DAC81A51E078272 /* MemoryPressureMonitor.swift in Sources */,
 				6F1767F38F0D6142E5F25DDF /* MenuBarEnergy.swift in Sources */,
+				26830984B2569C0082221CC9 /* MenuBarIconVisibility.swift in Sources */,
 				900675DE81166A43F6CED021 /* MetadataCard.swift in Sources */,
 				D671C389184297CD74C958C2 /* MirrorAudioOwnership.swift in Sources */,
 				CCE532DA2152E18F6DCE836E /* NativeVideoAdmission.swift in Sources */,

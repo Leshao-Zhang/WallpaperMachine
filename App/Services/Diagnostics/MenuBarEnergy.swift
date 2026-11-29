@@ -13,6 +13,12 @@ enum MenuBarEnergyPreference {
     defaults.object(forKey: defaultsKey) as? Bool ?? false
   }
 
+  /// Whether the menu bar icon should carry the live energy reading now: only while both the icon
+  /// itself and the energy-use setting are on, so hiding the icon leaves no background timer.
+  static func showsOnIcon(in defaults: UserDefaults = ClientPreferences.defaults) -> Bool {
+    MenuBarIconVisibility.isShown(in: defaults) && isOn(in: defaults)
+  }
+
   /// Saves the choice, the default as no value at all, and tells the status item.
   static func save(_ on: Bool, in defaults: UserDefaults, center: NotificationCenter = .default) {
     if on {

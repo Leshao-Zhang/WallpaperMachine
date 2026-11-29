@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The panel a left click on the status item opens (`AppDelegate+StatusPanel`).
     private(set) lazy var statusPanel = StatusPanelPopover(source: self)
     var statusItemClickObserver: NSObjectProtocol?
+    var menuBarIconVisibilityObserver: NSObjectProtocol?
     /// What the app draws now, for the menu bar icon and the panel (`AppDelegate+MenuBarEnergy`).
     private(set) lazy var menuBarEnergy = makeMenuBarEnergy()
     var menuBarEnergyObserver: NSObjectProtocol?
@@ -1666,6 +1667,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         wallpaperEnergy?.stop()
         wallpaperEnergy = nil
         store?.usage.stop()
+        if let statusItemClickObserver {
+            NotificationCenter.default.removeObserver(statusItemClickObserver)
+            self.statusItemClickObserver = nil
+        }
+        if let menuBarIconVisibilityObserver {
+            NotificationCenter.default.removeObserver(menuBarIconVisibilityObserver)
+            self.menuBarIconVisibilityObserver = nil
+        }
+        if let menuBarEnergyObserver {
+            NotificationCenter.default.removeObserver(menuBarEnergyObserver)
+            self.menuBarEnergyObserver = nil
+        }
         menuBarEnergy.stop()
         telemetry?.stop()
         telemetry = nil

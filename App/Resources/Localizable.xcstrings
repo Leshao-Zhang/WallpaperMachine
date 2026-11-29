@@ -4750,6 +4750,15 @@
     "Play Library previews only on hover" : {
       "localizations" : {"pt-BR" : {"stringUnit" : {"state" : "translated", "value" : "Reproduzir as pré-visualizações da Biblioteca só ao passar o ponteiro"}}, "ko" : {"stringUnit" : {"state" : "translated", "value" : "포인터를 올렸을 때만 보관함 미리보기 재생"}}, "ja" : {"stringUnit" : {"state" : "translated", "value" : "ポインタを重ねたときだけライブラリのプレビューを再生"}}, "zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "仅在指针悬停时播放壁纸库预览"}}, "zh-Hant" : {"stringUnit" : {"state" : "translated", "value" : "僅在游標停留時播放桌布庫預覽"}}}
     },
+    "Show menu bar icon" : {
+      "localizations" : {"pt-BR" : {"stringUnit" : {"state" : "translated", "value" : "Mostrar ícone na barra de menus"}}, "ko" : {"stringUnit" : {"state" : "translated", "value" : "메뉴 막대 아이콘 표시"}}, "ja" : {"stringUnit" : {"state" : "translated", "value" : "メニューバーにアイコンを表示"}}, "zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "显示菜单栏图标"}}, "zh-Hant" : {"stringUnit" : {"state" : "translated", "value" : "顯示選單列圖像"}}}
+    },
+    "Hide menu bar icon" : {
+      "localizations" : {"pt-BR" : {"stringUnit" : {"state" : "translated", "value" : "Ocultar ícone da barra de menus"}}, "ko" : {"stringUnit" : {"state" : "translated", "value" : "메뉴 막대 아이콘 가리기"}}, "ja" : {"stringUnit" : {"state" : "translated", "value" : "メニューバーのアイコンを隠す"}}, "zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "隐藏菜单栏图标"}}, "zh-Hant" : {"stringUnit" : {"state" : "translated", "value" : "隱藏選單列圖像"}}}
+    },
+    "When this is off, WallpaperMachine keeps running in the background. Open the app from Applications or Spotlight to show the Control Panel." : {
+      "localizations" : {"pt-BR" : {"stringUnit" : {"state" : "translated", "value" : "Quando desativado, o WallpaperMachine continua em segundo plano. Abra o app em Aplicativos ou no Spotlight para mostrar o Painel de Controle."}}, "ko" : {"stringUnit" : {"state" : "translated", "value" : "끄면 WallpaperMachine이 백그라운드에서 계속 실행됩니다. 응용 프로그램이나 Spotlight에서 앱을 열면 제어판이 표시됩니다."}}, "ja" : {"stringUnit" : {"state" : "translated", "value" : "オフにすると、WallpaperMachine はバックグラウンドで動作し続けます。「アプリケーション」または Spotlight から App を開くとコントロールパネルが表示されます。"}}, "zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "关闭后，WallpaperMachine 会在后台继续运行。从“应用程序”或聚焦搜索中重新打开即可显示控制面板。"}}, "zh-Hant" : {"stringUnit" : {"state" : "translated", "value" : "關閉後，WallpaperMachine 會在背景繼續執行。從「應用程式」或 Spotlight 重新開啟即可顯示控制面板。"}}}
+    },
     "Clicking the menu bar icon" : {
       "localizations" : {"pt-BR" : {"stringUnit" : {"state" : "translated", "value" : "Ao clicar no ícone da barra de menus"}}, "ko" : {"stringUnit" : {"state" : "translated", "value" : "메뉴 막대 아이콘을 클릭하면"}}, "ja" : {"stringUnit" : {"state" : "translated", "value" : "メニューバーのアイコンをクリックしたとき"}}, "zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "点按菜单栏图标时"}}, "zh-Hant" : {"stringUnit" : {"state" : "translated", "value" : "按一下選單列圖像時"}}}
     },

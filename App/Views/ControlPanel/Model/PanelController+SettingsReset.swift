@@ -61,6 +61,7 @@ extension PanelController {
     }
     defaults.removeObject(forKey: PanelPreferences.hideAfterActivatingKey)
     defaults.removeObject(forKey: PanelPreferences.libraryPreviewsOnHoverKey)
+    MenuBarIconVisibility.save(true, in: defaults)
     StatusItemClick.save(.panel, in: defaults)
     MenuBarEnergyPreference.save(false, in: defaults)
     library.previewModeChanged()

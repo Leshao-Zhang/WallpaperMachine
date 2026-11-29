@@ -803,6 +803,16 @@ wallpaper subsequently displays.
 
 ### Menu bar panel
 
+**Settings → General → Show menu bar icon** (on by default, saved as
+`WallpaperMachine.showMenuBarIcon`, kept by a [backup](backup-restore.md) and turned back on by
+**Reset all settings**) controls whether WallpaperMachine keeps an icon in the menu bar. Turning
+it off removes the status item at once, closes the menu bar panel, disables the menu bar icon
+controls below it (**Clicking the menu bar icon** and **Show energy use in the menu bar**) while
+preserving their saved choices, and stops menu bar energy polling so nothing runs in the
+background; WallpaperMachine keeps running and reopening it from Applications, Finder or
+Spotlight opens the Control Panel. `MenuBarIconVisibility` (`App/Services/Automation/`) holds the
+preference and notifies `AppDelegate+Menus` and `AppDelegate+MenuBarEnergy` immediately.
+
 A click on the menu bar icon opens a panel under it, which closes when you click anywhere
 else; a right click or a Control-click opens the [menu](#menu-bar-one-display-at-a-time)
 instead, and so does VoiceOver's **Show Menu** action on the icon. **Settings → General →

@@ -25,6 +25,13 @@ and moves whatever falls past ten verbatim into a monthly file under
 [archive/](archive/); promote anything durable before it goes. Editing an
 entry's recorded result is not allowed.
 
+## 2026-11-30 — Menu bar icon visibility setting (#281)
+
+- Added Settings -> General -> Show menu bar icon (WallpaperMachine.showMenuBarIcon, on by default, backed up and reset by Reset all settings) with immediate NSStatusBar add/remove and menu bar energy timer suspension while hidden.
+- Targeted gate: python3 scripts/test.py --only MenuBarEnergyMeterTests --only StatusPanelControllerTests --only WallpaperBackupTests --only SettingsControlsRenderTests --only SettingsSectionsLocalizationTests --only SettingsEditingModelTests -> 114 passed, 0 failed, 0 skipped.
+- Full gate: python3 scripts/test.py -> 37/37 Python suites passed; 5591 passed, 0 failed, 70 skipped (opt-in media/network/hardware suites).
+- Not checked: live desktop visual click-through of removing the menu bar icon and reopening the Control Panel from Applications/Spotlight; Release .app not rebuilt.
+
 ## 2026-11-29 — Linked-folder moves, source case aliases and removal confirmations
 
 - The case-only source rename failed before the fix on case-insensitive APFS: an incomplete project was eligible and a readable replacement could not retire its old copy. The panel regression passes with temporary source and library directories.
@@ -88,12 +95,3 @@ Settings → Library & Steam → Linked folders: import what a folder gains, opt
 - `swiftc -typecheck` of every App/ and Shared/ source with an empty Sparkle module — only SoftwareUpdateController's Sparkle symbols unresolved; no error or warning in the files this change touched
 - `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 python3 scripts/test.py --python-only` — exit 0, 37 modules OK (catalogs, panel localization, doc links)
 - Not run: the XCTest suite (`python3 scripts/test.py`), XcodeGen, an app build and the Settings page drawn; no folder was linked in a running app
-
-## 2026-11-27 — Christmas seasonal look and Liquid Glass window appearance (#267)
-
-- Command: python3 scripts/brand.py --seasonal
-- Result: regenerated AppIconHalloween.imageset/halloween.png and AppIconChristmas.imageset/christmas.png
-- Command: python3 scripts/test.py
-- Result: all 37 Python test modules (748 tests, including brand, design tokens, localization catalogs, doc links) passed; XcodeGen regenerated project; native suite 5434 passed, 0 failed, 70 skipped of 5504 in 167s
-- Coverage added: AppThemeTests (Christmas dates, mutual exclusivity, Liquid Glass preview/commit/validation), AppIconImageTests, SurfacePaletteTests (Christmas WCAG contrast & miniatures), PanelThemeTests (Liquid Glass opacity curve & window style), AppearanceSettingsTests, LibraryTileRulesTests, ShellRenderTests, SettingsSectionsLocalizationTests, WallpaperBackupTests, test_brand.py
-- Not run: Release build (not requested) and live desktop visual check of Liquid Glass translucency, Reduce Transparency toggle, and Christmas Dock icon/horizon on screen

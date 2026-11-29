@@ -5,6 +5,8 @@ import Foundation
 /// typed setter: pressing either moves the other.
 enum SettingsSwitchKey: String, CaseIterable, Sendable {
   case launchAtLogin, hideAfterActivating, libraryPreviewsOnHover
+  /// Settings › General: whether WallpaperMachine keeps an icon in the menu bar.
+  case showMenuBarIcon
   /// Settings › General: the menu bar icon carries what the app draws now.
   case menuBarEnergy
   case writeDesktopPicture, refreshDesktopPicture, keepWindowsOnWallpaperClick, livePropertyEdits
@@ -31,6 +33,7 @@ extension PanelController {
     case .launchAtLogin: generalSettings.launchAtLogin.isOn
     case .hideAfterActivating: generalSettings.hidesAfterActivating
     case .libraryPreviewsOnHover: generalSettings.playsLibraryPreviewsOnHover
+    case .showMenuBarIcon: generalSettings.showsMenuBarIcon
     case .menuBarEnergy: generalSettings.showsEnergyInMenuBar
     case .writeDesktopPicture: desktopSettings.writesDesktopPicture
     case .refreshDesktopPicture: desktopSettings.refreshesDesktopPicture
@@ -61,6 +64,7 @@ extension PanelController {
   func isSwitchEnabled(_ key: SettingsSwitchKey) -> Bool {
     switch key {
     case .launchAtLogin: generalSettings.launchAtLogin.isAvailable
+    case .menuBarEnergy: generalSettings.showsMenuBarIcon
     case .writeDesktopPicture: desktopSettings.canChangeWritesDesktopPicture
     case .refreshDesktopPicture: desktopSettings.canChangeRefresh
     case .lockScreenEnabled: lockScreenState.isSwitchEnabled
@@ -85,6 +89,7 @@ extension PanelController {
     case .launchAtLogin: try await setLaunchAtLogin(on)
     case .hideAfterActivating: try await setHidesAfterActivating(on)
     case .libraryPreviewsOnHover: try await setLibraryPreviewsOnHover(on)
+    case .showMenuBarIcon: try await setShowsMenuBarIcon(on)
     case .menuBarEnergy: try await setShowsEnergyInMenuBar(on)
     case .writeDesktopPicture: try await setWritesDesktopPicture(on)
     case .refreshDesktopPicture: try await setRefreshesDesktopPicture(on)

@@ -11,18 +11,23 @@ extension AppDelegate {
         monitor.nativeVideoPlaying = { [weak self] in
             self?.store?.settingsSnapshot.videoBackends.contains { $0.backend == "native" } ?? false
         }
-        return MenuBarEnergyMeter(monitor: monitor, showsInMenuBar: MenuBarEnergyPreference.isOn())
+        return MenuBarEnergyMeter(monitor: monitor, showsInMenuBar: MenuBarEnergyPreference.showsOnIcon())
     }
 
-    /// After the status item exists.
+    /// Observes the energy-use preference and redraws the status item as readings arrive.
     func installMenuBarEnergy() {
         menuBarEnergy.onChange = { [weak self] in self?.updateStatusItemEnergy() }
         menuBarEnergyObserver = NotificationCenter.default.addObserver(
             forName: MenuBarEnergyPreference.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.menuBarEnergy.setShowsInMenuBar(MenuBarEnergyPreference.isOn()) }
+            MainActor.assumeIsolated { self?.syncMenuBarEnergyVisibility() }
         }
-        updateStatusItemEnergy()
+        syncMenuBarEnergyVisibility()
+    }
+
+    /// Stops metering for the menu bar whenever either the icon or the energy-use switch is off.
+    func syncMenuBarEnergyVisibility() {
+        menuBarEnergy.setShowsInMenuBar(MenuBarEnergyPreference.showsOnIcon())
     }
 
     /// The icon alone, or the icon and the figure in the menu bar's font with steady digits. A

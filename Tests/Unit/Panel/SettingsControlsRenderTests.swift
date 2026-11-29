@@ -205,6 +205,12 @@ final class SettingsControlsRenderTests: PanelTestCase {
         XCTAssertEqual(language.label, settings.text(GeneralSettingsSection.language.title))
         XCTAssertEqual(
           language.help, lead(settings.text(try XCTUnwrap(GeneralSettingsSection.language.note))))
+
+        let menuBarIcon = try XCTUnwrap(
+          row(GeneralSettingsSection.showMenuBarIcon, in: tree).first(role: "AXCheckBox"))
+        XCTAssertEqual(menuBarIcon.label, settings.text(GeneralSettingsSection.showMenuBarIcon.title))
+        XCTAssertEqual(
+          menuBarIcon.help, lead(settings.text(try XCTUnwrap(GeneralSettingsSection.showMenuBarIcon.note))))
       }
 
       try await withPage(PlaybackSettingsSection(), controller) { _, tree in

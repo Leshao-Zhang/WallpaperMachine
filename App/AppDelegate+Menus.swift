@@ -5,6 +5,32 @@ import AppKit
 /// `AppDelegate+StatusPanel`.
 extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
     func installStatusItem() {
+        // What a left click opens and whether the icon is shown follow Settings › General at once.
+        statusItemClickObserver = NotificationCenter.default.addObserver(
+            forName: StatusItemClick.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.configureStatusItemClick() }
+        }
+        menuBarIconVisibilityObserver = NotificationCenter.default.addObserver(
+            forName: MenuBarIconVisibility.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyMenuBarIconVisibility() }
+        }
+        installMenuBarEnergy()
+        applyMenuBarIconVisibility()
+    }
+
+    func applyMenuBarIconVisibility() {
+        if MenuBarIconVisibility.isShown() {
+            if statusItem == nil { createStatusItem() }
+        } else {
+            removeStatusItem()
+        }
+        syncMenuBarEnergyVisibility()
+        updateStatusItemEnergy()
+    }
+
+    private func createStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
 
@@ -22,14 +48,17 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
         menu.delegate = self
         statusMenu = menu
         rebuildMenu(menu)
-        // What a left click opens follows Settings › General at once.
         configureStatusItemClick()
-        statusItemClickObserver = NotificationCenter.default.addObserver(
-            forName: StatusItemClick.didChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.configureStatusItemClick() }
-        }
-        installMenuBarEnergy()
+    }
+
+    private func removeStatusItem() {
+        statusPanel.close()
+        guard let item = statusItem else { return }
+        item.menu = nil
+        NSStatusBar.system.removeStatusItem(item)
+        statusItem = nil
+        statusMenu = nil
+        AppLog.info("menuBar: statusItem removed (hidden by preference)")
     }
 
     /// An item created while Launch Services is still starting the app can stay out of the menu
@@ -39,9 +68,11 @@ extension AppDelegate: NSMenuDelegate, NSMenuItemValidation {
         // On the next turn, not now: see above.
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.statusItem != nil else { return }
+                guard let self else { return }
                 self.leaveDockUnlessAWindowIsOpen()
-                self.rebuildMenu()
+                if self.statusItem != nil {
+                    self.rebuildMenu()
+                }
             }
         }
     }

@@ -36,8 +36,9 @@ App/                               WallpaperMachine application target sources o
     Automation/                    keyboard shortcuts, App Intents, links, weekday/solar/appearance selection rules,
                                    temporary Focus choices with restoration, and the menu bar menu's layout
                                    (StatusMenuModel: flat for one display, a submenu per display for more),
-                                   the menu bar panel's (StatusPanelModel, its quick-switcher draw) and what a
-                                   click on the icon opens (StatusItemClick)
+                                   the menu bar panel's (StatusPanelModel, its quick-switcher draw), whether the
+                                   menu bar icon is shown (MenuBarIconVisibility), and what a click on the icon
+                                   opens (StatusItemClick)
     Desktop/                       multi-display copy/swap and recovery, desktop picture APIs, original-wallpaper ledger,
                                    scoped poster sync, read-only Space topology, presentation policy, playback rules,
                                    system conditions, display refresh and the screen shape of a display id,

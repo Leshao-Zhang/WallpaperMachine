@@ -1085,6 +1085,23 @@ final class WallpaperBackupTests: XCTestCase {
         }
     }
 
+    func testShowingTheMenuBarIconIsBackedUpAndOnlyABooleanRestores() throws {
+        let preferences = try defaults()
+        MenuBarIconVisibility.save(false, in: preferences, center: NotificationCenter())
+        let export = try WallpaperBackupPreferences(defaults: preferences, domainName: domainName(for: preferences))
+        let key = MenuBarIconVisibility.defaultsKey
+
+        let stored = try WallpaperBackupPreferences.decode(XCTUnwrap(export.values[key], key))
+        try WallpaperBackupPreferences.validate(stored, forKey: key)
+        XCTAssertEqual(stored as? Bool, false)
+        for value: Any in [true, false] {
+            XCTAssertNoThrow(try WallpaperBackupPreferences.validate(value, forKey: key), "\(value)")
+        }
+        for value: Any in ["false", 0, 1, NSNull(), [false]] {
+            XCTAssertThrowsError(try WallpaperBackupPreferences.validate(value, forKey: key), "\(value)")
+        }
+    }
+
     func testTileZoomIsBackedUpAndOnlyAZoomStepRestores() throws {
         let preferences = try defaults()
         PanelPreferences.setTileZoom(2, in: preferences)

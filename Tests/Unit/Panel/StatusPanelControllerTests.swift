@@ -683,6 +683,28 @@ final class StatusPanelControllerTests: PanelTestCase {
     }
   }
 
+  func testShowingTheMenuBarIconIsOnByDefaultDisablesIconControlsWhenHiddenAndResets() async throws {
+    try await withRecordingPanel { panel, _ in
+      let controller = panel.controller
+      XCTAssertTrue(controller.isSwitchOn(.showMenuBarIcon), "Shown until turned off")
+      XCTAssertTrue(controller.isSwitchEnabled(.menuBarEnergy))
+
+      try await controller.setSwitch(.menuBarEnergy, to: true)
+      try await controller.setSwitch(.showMenuBarIcon, to: false)
+      XCTAssertFalse(MenuBarIconVisibility.isShown(in: panel.defaults))
+      XCTAssertFalse(controller.isSwitchOn(.showMenuBarIcon))
+      XCTAssertFalse(controller.isSwitchEnabled(.menuBarEnergy), "Energy use on the icon cannot change while the icon is hidden")
+      XCTAssertTrue(MenuBarEnergyPreference.isOn(in: panel.defaults), "Hiding the icon keeps the saved energy choice")
+      XCTAssertFalse(panel.buildController().isSwitchOn(.showMenuBarIcon), "The choice survives a relaunch")
+
+      panel.dialogs.confirmAnswer = true
+      try await controller.resetAllSettings()
+      XCTAssertTrue(MenuBarIconVisibility.isShown(in: panel.defaults))
+      XCTAssertTrue(controller.isSwitchOn(.showMenuBarIcon))
+      XCTAssertTrue(controller.isSwitchEnabled(.menuBarEnergy))
+    }
+  }
+
   // MARK: Energy use
 
   /// The panel's Energy use row measures from opening to closing at the panel's pace, and a panel
