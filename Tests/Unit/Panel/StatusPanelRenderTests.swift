@@ -74,6 +74,9 @@ final class StatusPanelRenderTests: PanelTestCase {
     }
     XCTAssertTrue(elements.contains { $0.text == Self.title("w10") }, "Recently used names its wallpapers")
     XCTAssertTrue(elements.contains { $0.text == "Quit WallpaperMachine" }, "The icon-only Quit is named")
+    XCTAssertTrue(
+      elements.contains { $0.text == "Volume" },
+      "The Volume label stays visible even while the first volume read is still in flight")
 
     let (one, _) = host(Source(input(displays: 1)))
     let oneElements = AccessibilityElement.everything(in: one)

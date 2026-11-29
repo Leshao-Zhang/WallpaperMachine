@@ -62,10 +62,11 @@ final class StatusPanelPopover: NSObject, NSPopoverDelegate {
 
   private func show(from button: NSView) -> Bool {
     guard let source, popover == nil else { return false }
+    let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
     let controller = StatusPanelController(
       source: source, display: lastDisplayID, previousStrip: lastStrip,
+      coverDisplayScale: screen?.backingScaleFactor ?? 2,
       dismiss: { [weak self] in self?.close() })
-    let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
     let maxHeight = Self.maxContentHeight(for: screen?.visibleFrame)
     let hosting = NSHostingController(
       rootView: StatusPanelRoot(controller: controller, maxHeight: maxHeight))

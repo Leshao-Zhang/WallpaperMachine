@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import XCTest
 
@@ -21,6 +22,7 @@ final class StatusPanelControllerTests: PanelTestCase {
     @ObservationIgnored var performed: [Command] = []
     @ObservationIgnored var volumes: [String: StatusPanelModel.Volume] = [:]
     @ObservationIgnored var nextVolumeReadGate: AsyncGate?
+    @ObservationIgnored var volumeReadGates: [String: AsyncGate] = [:]
     @ObservationIgnored var volumeReads: [String] = []
     @ObservationIgnored var failure: Error?
     @ObservationIgnored var log: [String] = []
@@ -43,7 +45,9 @@ final class StatusPanelControllerTests: PanelTestCase {
     func statusPanelVolume(of wallpaperID: String) async throws -> StatusPanelModel.Volume {
       volumeReads.append(wallpaperID)
       guard let volume = volumes[wallpaperID] else { throw CancellationError() }
-      if let gate = nextVolumeReadGate {
+      if let gate = volumeReadGates.removeValue(forKey: wallpaperID) {
+        await gate.wait()
+      } else if let gate = nextVolumeReadGate {
         nextVolumeReadGate = nil
         await gate.wait()
       }
@@ -357,7 +361,7 @@ final class StatusPanelControllerTests: PanelTestCase {
   }
 
   func testTheVolumeIsReadForTheShownWallpaperAgainAfterEachSnapshot() async throws {
-    let source = Source(input(revision: 1))
+    let source = Source(input(displays: [display("primary", shows: "w1")], revision: 1))
     source.volumes["w1"] = .init(wallpaperID: "w1", volume: 0.4, muted: false)
     let controller = makeController(source)
     controller.start()
@@ -365,31 +369,126 @@ final class StatusPanelControllerTests: PanelTestCase {
     XCTAssertEqual(controller.volume?.volume, 0.4)
 
     source.volumes["w1"] = .init(wallpaperID: "w1", volume: 0.7, muted: true)
-    source.input = input(revision: 2)
+    source.input = input(displays: [display("primary", shows: "w1")], revision: 2)
     try await waitUntil("the new snapshot's volume is shown") { controller.volume?.volume == 0.7 }
     XCTAssertEqual(controller.volume?.muted, true)
     XCTAssertEqual(source.volumeReads, ["w1", "w1"], "Read once per snapshot, not on every refresh")
   }
 
-  func testReturningToADisplayImmediatelyShowsItsOwnVolume() async {
-    let source = Source(input())
+  func testOtherDisplaysPrefetchVolumeAfterTheSelectedDisplayAndShareSameWallpaper() async throws {
+    let source = Source(
+      input(displays: [
+        display("primary", shows: "w1"),
+        display("2", shows: "w2"),
+        display("3", shows: "w2"),
+        display("4", shows: "w3"),
+      ]))
     source.volumes["w1"] = .init(wallpaperID: "w1", volume: 0.3, muted: false)
     source.volumes["w2"] = .init(wallpaperID: "w2", volume: 0.8, muted: true)
+    source.volumes["w3"] = .init(wallpaperID: "w3", volume: 0.5, muted: false)
+    let gateW1 = AsyncGate()
+    defer { gateW1.open() }
+    source.volumeReadGates["w1"] = gateW1
+
     let controller = makeController(source)
     controller.start()
-    await controller.settled()
+    try await waitUntil("selected display starts reading first") { gateW1.waitingCount == 1 }
+    for _ in 0..<5 { await Task.yield() }
+    XCTAssertEqual(source.volumeReads, ["w1"], "Other displays wait until the selected display finishes")
 
-    controller.chooseDisplay("2")
-    XCTAssertNil(controller.volume)
+    gateW1.open()
     await controller.settled()
-    controller.chooseDisplay("primary")
-    XCTAssertEqual(controller.volume, source.volumes["w1"])
+    XCTAssertEqual(
+      source.volumeReads, ["w1", "w2", "w3"],
+      "Other displays prefetch once per distinct wallpaper, sharing reads for identical wallpapers")
+
+    // Switching to Display 2 for the first time shows its saved volume immediately without re-reading.
+    controller.chooseDisplay("2")
+    XCTAssertEqual(controller.volume, source.volumes["w2"])
+    controller.chooseDisplay("3")
+    XCTAssertEqual(controller.volume, source.volumes["w2"])
+    controller.chooseDisplay("4")
+    XCTAssertEqual(controller.volume, source.volumes["w3"])
+    await controller.settled()
+    XCTAssertEqual(source.volumeReads, ["w1", "w2", "w3"], "Switching within a snapshot reuses prefetched volumes")
+
+    // On a new snapshot, the cached volume stays visible until the refreshed read lands.
     let previous = source.volumes["w2"]
     source.volumes["w2"]?.volume = 0.6
+    source.input = input(
+      displays: [
+        display("primary", shows: "w1"),
+        display("2", shows: "w2"),
+        display("3", shows: "w2"),
+        display("4", shows: "w3"),
+      ],
+      revision: 2)
     controller.chooseDisplay("2")
     XCTAssertEqual(controller.volume, previous)
     await controller.settled()
     XCTAssertEqual(controller.volume, source.volumes["w2"])
+  }
+
+  func testSwitchingToAnotherDisplayReusesItsInFlightPrefetchRead() async throws {
+    let source = Source(input())
+    source.volumes["w1"] = .init(wallpaperID: "w1", volume: 0.3, muted: false)
+    source.volumes["w2"] = .init(wallpaperID: "w2", volume: 0.75, muted: false)
+    let gateW2 = AsyncGate()
+    defer { gateW2.open() }
+    source.volumeReadGates["w2"] = gateW2
+
+    let controller = makeController(source)
+    controller.start()
+    try await waitUntil("prefetch for display 2 is in flight") { gateW2.waitingCount == 1 }
+    XCTAssertEqual(source.volumeReads, ["w1", "w2"])
+
+    controller.chooseDisplay("2")
+    XCTAssertNil(controller.volume)
+    for _ in 0..<5 { await Task.yield() }
+    XCTAssertEqual(source.volumeReads, ["w1", "w2"], "Switching reuses the in-flight prefetch without duplicating it")
+
+    gateW2.open()
+    await controller.settled()
+    XCTAssertEqual(controller.volume, source.volumes["w2"])
+  }
+
+  func testSwitchingBeforeSelectedDisplayFinishesStartsTheNewDisplayImmediately() async throws {
+    let source = Source(input())
+    source.volumes["w1"] = .init(wallpaperID: "w1", volume: 0.3, muted: false)
+    source.volumes["w2"] = .init(wallpaperID: "w2", volume: 0.9, muted: false)
+    let gateW1 = AsyncGate()
+    defer { gateW1.open() }
+    source.volumeReadGates["w1"] = gateW1
+
+    let controller = makeController(source)
+    controller.start()
+    try await waitUntil("display 1 read is waiting") { gateW1.waitingCount == 1 }
+
+    controller.chooseDisplay("2")
+    try await waitUntil("display 2 volume arrives while display 1 is still waiting") {
+      controller.volume == source.volumes["w2"]
+    }
+    XCTAssertEqual(source.volumeReads, ["w1", "w2"])
+    gateW1.open()
+    await controller.settled()
+  }
+
+  func testStoppingThePanelCancelsPendingVolumePrefetch() async throws {
+    let source = Source(input())
+    source.volumes["w1"] = .init(wallpaperID: "w1", volume: 0.3, muted: false)
+    source.volumes["w2"] = .init(wallpaperID: "w2", volume: 0.8, muted: false)
+    let gateW1 = AsyncGate()
+    defer { gateW1.open() }
+    source.volumeReadGates["w1"] = gateW1
+
+    let controller = makeController(source)
+    controller.start()
+    try await waitUntil("display 1 read is waiting") { gateW1.waitingCount == 1 }
+
+    controller.stop()
+    gateW1.open()
+    for _ in 0..<20 { await Task.yield() }
+    XCTAssertEqual(source.volumeReads, ["w1"], "Closing the panel prevents queued prefetches from starting")
   }
 
   func testVolumeSaveHandsTheSliderBackAtTheReleasedValue() async throws {
@@ -488,6 +587,66 @@ final class StatusPanelControllerTests: PanelTestCase {
     let shown = Set(controller.panel.strip.map(\.id) + controller.panel.recent.map(\.id) + ["w1"])
     XCTAssertEqual(Set(controller.coverStamps.keys), shown, "The panel never stamps the whole library")
     XCTAssertNotNil(controller.panel.wallpaper.flatMap(controller.cover(for:)))
+  }
+
+  func testOtherDisplaysPrefetchCoverThumbnailsIntoTheImageCache() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("status-panel-covers-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+    let png = try XCTUnwrap(Self.tinyPNGData())
+    let w1Preview = root.appendingPathComponent("w1.png")
+    let w2Preview = root.appendingPathComponent("w2.png")
+    try png.write(to: w1Preview)
+    try png.write(to: w2Preview)
+
+    let cacheDir = root.appendingPathComponent("cache", isDirectory: true)
+    let images = PanelImagePipeline(
+      libraryThumbnailCache: WorkshopThumbnailCache(
+        directory: cacheDir, fetcher: LibraryPreviewFetcher(),
+        maxConcurrentFetches: 2, byteLimit: 4 * 1024 * 1024, keepsAnimation: false,
+        sourceByteLimit: LibraryPreviewFetcher.maximumBytes),
+      libraryRoot: { root })
+    var fixture = input(displays: [display("primary", shows: "w1"), display("2", shows: "w2")])
+    fixture.library = Self.library.map { id in
+      let file: URL? = switch id {
+      case "w1": w1Preview
+      case "w2": w2Preview
+      default: nil
+      }
+      return .init(id: id, title: id, kind: .scene, previewFile: file, isPlayable: true)
+    }
+    let source = Source(fixture)
+    let controller = StatusPanelController(
+      source: source, coverDisplayScale: 2, images: images,
+      random: PlaylistPlannerTests.SplitMix(state: 5))
+    addTeardownBlock { @MainActor in
+      controller.stop()
+      withExtendedLifetime(source) {}
+    }
+
+    controller.start()
+    await controller.settled()
+
+    let w2Wallpaper = try XCTUnwrap(fixture.library.first { $0.id == "w2" })
+    let w2Cover = try XCTUnwrap(controller.cover(for: w2Wallpaper), "Other displays' covers are stamped")
+    let pixels = Int((StatusPanelView.coverPointSize * 2).rounded(.up))
+    XCTAssertNotNil(
+      images.cachedImage(for: w2Cover, maxPixelSize: pixels),
+      "Switching to Display 2 finds its decoded cover already in memory")
+  }
+
+  private static func tinyPNGData() -> Data? {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    guard let context = CGContext(
+      data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+      space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return nil }
+    context.setFillColor(CGColor(red: 0.2, green: 0.6, blue: 0.9, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+    guard let cgImage = context.makeImage() else { return nil }
+    let rep = NSBitmapImageRep(cgImage: cgImage)
+    return rep.representation(using: .png, properties: [:])
   }
 
   // MARK: Settings › General

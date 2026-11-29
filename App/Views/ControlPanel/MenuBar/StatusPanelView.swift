@@ -25,10 +25,12 @@ struct StatusPanelRoot: View {
 /// it moves on its own.
 struct StatusPanelView: View {
   static let width: CGFloat = 320
+  static let coverPointSize: CGFloat = width - 32
 
   var maxHeight: CGFloat? = nil
 
   @Environment(StatusPanelController.self) private var controller
+  @Environment(\.displayScale) private var displayScale
   @Environment(\.panelTheme) private var theme
 
   var body: some View {
@@ -37,6 +39,9 @@ struct StatusPanelView: View {
       footerArea
     }
     .frame(width: Self.width, alignment: .leading)
+    .onChange(of: displayScale, initial: true) { _, scale in
+      controller.setCoverDisplayScale(scale)
+    }
     .announcesChanges(of: controller.failure)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("status-panel")
@@ -230,7 +235,7 @@ private struct StatusPanelNowPlaying: View {
 
   var body: some View {
     let panel = controller.panel
-    let width = StatusPanelView.width - 32
+    let width = StatusPanelView.coverPointSize
     let coverHeight = (width * 9 / 16).rounded()
     let coverShape = RoundedRectangle(cornerRadius: TileGridLayout.pictureCornerRadius, style: .continuous)
     let cover = NowPlayingCover(
@@ -414,27 +419,31 @@ private struct StatusPanelSound: View {
             }
           }
           .frame(width: 32)
-          DraggableSlider(
-            value: (volume?.volume ?? 0) * 100, range: 0...100, step: 1,
-            format: { InspectorWording.percent($0 / 100) }, accessibilityLabel: L("Volume"),
-            onRelease: { setVolume($0 / 100, for: wallpaper.id) },
-            onStep: { setVolume($0 / 100, for: wallpaper.id) }
-          ) { output in
-            HStack(spacing: 8) {
-              Text("Volume")
-                .font(.system(size: 12))
-                .foregroundStyle(theme.surface.text.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-              Text(verbatim: volume == nil ? "" : output)
-                .font(.system(size: 11.5).monospacedDigit())
-                .foregroundStyle(theme.surface.onGlass.color)
-                .accessibilityHidden(true)
+          if let volume {
+            DraggableSlider(
+              value: volume.volume * 100, range: 0...100, step: 1,
+              format: { InspectorWording.percent($0 / 100) }, accessibilityLabel: L("Volume"),
+              onRelease: { setVolume($0 / 100, for: wallpaper.id) },
+              onStep: { setVolume($0 / 100, for: wallpaper.id) }
+            ) { output in
+              volumeHeader(output: output)
+            }
+            .id(volume.wallpaperID)
+            .disabled(silent)
+          } else {
+            // Keep the Volume label and row height steady while the first read is still on its way,
+            // without flashing the slider thumb at 0%.
+            VStack(alignment: .leading, spacing: 4) {
+              volumeHeader(output: "")
+              PanelSlider(
+                value: 0, range: 0...100, step: 1, accessibilityLabel: L("Volume"),
+                accessibilityValue: "", events: PanelSliderEvents()
+              )
+              .opacity(0)
+              .accessibilityHidden(true)
+              .disabled(true)
             }
           }
-          .id(volume?.wallpaperID)
-          .opacity(volume == nil ? 0 : 1)
-          .accessibilityHidden(volume == nil)
-          .disabled(volume == nil || silent)
         }
         .help(L("Default sound settings for this wallpaper. Settings → Displays can set volume and mute separately for each display."))
       }
@@ -468,6 +477,19 @@ private struct StatusPanelSound: View {
         .accessibilityLabel(Text("Mute All"))
         .accessibilityIdentifier("status-panel-mute-all")
       }
+    }
+  }
+
+  private func volumeHeader(output: String) -> some View {
+    HStack(spacing: 8) {
+      Text("Volume")
+        .font(.system(size: 12))
+        .foregroundStyle(theme.surface.text.color)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Text(verbatim: output)
+        .font(.system(size: 11.5).monospacedDigit())
+        .foregroundStyle(theme.surface.onGlass.color)
+        .accessibilityHidden(true)
     }
   }
 

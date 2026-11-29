@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -77,16 +78,26 @@ final class StatusPanelController {
   /// Moves with every refresh and with `stop()`, so a change seen by an older observation does
   /// nothing.
   @ObservationIgnored private var generation: UInt64 = 0
-  @ObservationIgnored private var volumeRead: (key: VolumeKey, task: Task<Void, Never>)?
+  @ObservationIgnored private var volumeReads: [String: VolumeRead] = [:]
+  @ObservationIgnored private var volumePrefetchTask: Task<Void, Never>?
+  @ObservationIgnored private var volumePrefetchToken: UInt64 = 0
+  @ObservationIgnored private var nextVolumeReadToken: UInt64 = 0
+  @ObservationIgnored private var coverDisplayScale: CGFloat
+  @ObservationIgnored private var coverPrefetchTask: Task<Void, Never>?
+  @ObservationIgnored private var coverPrefetchKey: CoverPrefetchKey?
+  @ObservationIgnored private var coverPrefetchToken: UInt64 = 0
   @ObservationIgnored private(set) var isStarted = false
 
   /// - Parameters:
   ///   - display: The display the panel chose the last time it was open.
   ///   - previousStrip: The batch it showed then.
+  ///   - coverDisplayScale: Backing scale of the screen hosting the popover, so prefetched covers
+  ///     land in memory at the exact pixel size `PanelImage` asks for.
   ///   - random: What the quick switcher shuffles with; a test passes a seeded one.
   ///   - dismiss: Closes the popover, before an action that opens a window or quits.
   init(
     source: any StatusPanelSource, display: String? = nil, previousStrip: [String] = [],
+    coverDisplayScale: CGFloat = 2,
     images: PanelImagePipeline? = nil, covers: LibraryCoverStamps? = nil,
     center: NotificationCenter = .default,
     random: any RandomNumberGenerator = SystemRandomNumberGenerator(),
@@ -95,6 +106,7 @@ final class StatusPanelController {
     self.source = source
     displayID = display
     self.previousStrip = previousStrip
+    self.coverDisplayScale = max(1, coverDisplayScale)
     self.images = images ?? PanelImagePipeline()
     self.covers = covers ?? LibraryCoverStamps()
     self.center = center
@@ -128,8 +140,15 @@ final class StatusPanelController {
     for observer in observers { center.removeObserver(observer) }
     observers = []
     covers.onChange = nil
-    volumeRead?.task.cancel()
-    volumeRead = nil
+    volumePrefetchTask?.cancel()
+    volumePrefetchTask = nil
+    volumePrefetchToken &+= 1
+    for read in volumeReads.values { read.task.cancel() }
+    volumeReads = [:]
+    coverPrefetchTask?.cancel()
+    coverPrefetchTask = nil
+    coverPrefetchKey = nil
+    coverPrefetchToken &+= 1
     energyMeter?.setPanelOpen(false)
     energyMeter = nil
   }
@@ -189,63 +208,188 @@ final class StatusPanelController {
 
   // MARK: Covers and sound
 
+  /// Updates the display scale used to prefetch cover thumbnails for other displays.
+  func setCoverDisplayScale(_ scale: CGFloat) {
+    let clamped = max(1, scale)
+    guard clamped != coverDisplayScale else { return }
+    coverDisplayScale = clamped
+    if isStarted { prefetchOtherDisplayCovers() }
+  }
+
   /// The cover of `wallpaper` once its stamp has been read; nil draws the placeholder.
   func cover(for wallpaper: StatusPanelModel.Wallpaper) -> PanelImageSource? {
     guard let file = wallpaper.previewFile, let stamp = coverStamps[wallpaper.id] else { return nil }
     return .libraryCover(file: file, stamp: stamp)
   }
 
-  /// Asks for the stamps of the covers on show only, which are read in the background.
+  /// Distinct installed wallpapers currently assigned to displays, selected display first.
+  private func displayWallpapers(in input: StatusPanelModel.Input) -> [StatusPanelModel.Wallpaper] {
+    let installed = Dictionary(input.library.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var ordered: [StatusPanelModel.Wallpaper] = []
+    var seen = Set<String>()
+    if let selected = panel.wallpaper, seen.insert(selected.id).inserted {
+      ordered.append(selected)
+    }
+    for display in input.menu.displays {
+      guard let id = display.wallpaperID, let wallpaper = installed[id],
+        seen.insert(id).inserted
+      else { continue }
+      ordered.append(wallpaper)
+    }
+    return ordered
+  }
+
+  /// Asks for the stamps of the covers on show and on other displays, which are read in the
+  /// background, then prefetches the other displays' decoded cover thumbnails so switching displays
+  /// renders without a placeholder frame.
   private func readCovers(revision: UInt64) {
     var files: [String: URL] = [:]
-    for wallpaper in [panel.wallpaper].compactMap({ $0 }) + panel.strip + panel.recent {
+    let assigned = input.map { displayWallpapers(in: $0) } ?? [panel.wallpaper].compactMap({ $0 })
+    for wallpaper in assigned + panel.strip + panel.recent {
       if let file = wallpaper.previewFile { files[wallpaper.id] = file }
     }
     let stamps = covers.stamps(for: files, revision: revision)
     if stamps != coverStamps { coverStamps = stamps }
+    prefetchOtherDisplayCovers()
   }
 
   private func coversChanged() {
-    guard isStarted, covers.stamps != coverStamps else { return }
-    coverStamps = covers.stamps
+    guard isStarted else { return }
+    if covers.stamps != coverStamps { coverStamps = covers.stamps }
+    prefetchOtherDisplayCovers()
   }
 
-  private struct VolumeKey: Equatable {
-    var wallpaperID: String
-    var revision: UInt64
+  private struct CoverPrefetchKey: Equatable {
+    var selected: PanelImageSource?
+    var others: [PanelImageSource]
+    var pixels: Int
   }
 
-  /// Reads the shown wallpaper's sound settings once for each snapshot that could have changed
-  /// them. A read for another wallpaper or an older snapshot that lands late is dropped.
-  private func readVolume(revision: UInt64) {
-    guard let id = panel.wallpaper?.id else {
-      volumeRead?.task.cancel()
-      volumeRead = nil
+  private func prefetchOtherDisplayCovers() {
+    guard isStarted, let input else { return }
+    let assigned = displayWallpapers(in: input)
+    let selectedSource = panel.wallpaper.flatMap(cover(for:))
+    let otherSources = assigned
+      .filter { $0.id != panel.wallpaper?.id }
+      .compactMap(cover(for:))
+      .filter { $0 != selectedSource }
+    let pixels = max(16, Int((StatusPanelView.coverPointSize * coverDisplayScale).rounded(.up)))
+    let missing = otherSources.filter { images.cachedImage(for: $0, maxPixelSize: pixels) == nil }
+    guard !missing.isEmpty else {
+      coverPrefetchTask?.cancel()
+      coverPrefetchTask = nil
+      coverPrefetchKey = nil
       return
     }
-    let key = VolumeKey(wallpaperID: id, revision: revision)
-    guard volumeRead?.key != key else { return }
-    volumeRead?.task.cancel()
+    let key = CoverPrefetchKey(selected: selectedSource, others: missing, pixels: pixels)
+    guard coverPrefetchKey != key else { return }
+    coverPrefetchTask?.cancel()
+    coverPrefetchKey = key
+    coverPrefetchToken &+= 1
+    let token = coverPrefetchToken
+    coverPrefetchTask = Task(priority: .utility) { [weak self] in
+      guard let self, !Task.isCancelled, self.isStarted else { return }
+      // Let the selected display's cover decode first so other displays never compete with it.
+      if let selectedSource, self.images.cachedImage(for: selectedSource, maxPixelSize: pixels) == nil {
+        _ = try? await self.images.image(for: selectedSource, maxPixelSize: pixels)
+      }
+      for source in missing {
+        guard !Task.isCancelled, self.isStarted, self.coverPrefetchToken == token else { return }
+        if self.images.cachedImage(for: source, maxPixelSize: pixels) == nil {
+          _ = try? await self.images.image(for: source, maxPixelSize: pixels)
+        }
+      }
+    }
+  }
+
+  private struct VolumeRead {
+    var revision: UInt64
+    var token: UInt64
+    var task: Task<Void, Never>
+  }
+
+  /// Reads the selected display's sound settings first, then prefetches the distinct wallpapers
+  /// shown on other displays for the same snapshot revision. Switching displays reuses any read
+  /// already completed or in flight for that revision.
+  private func readVolume(revision: UInt64) {
+    guard let input else { return }
+    let activeIDs = displayWallpapers(in: input).map(\.id)
+    let activeSet = Set(activeIDs)
+    for (id, read) in volumeReads where !activeSet.contains(id) || read.revision != revision {
+      read.task.cancel()
+      volumeReads.removeValue(forKey: id)
+    }
+    volumePrefetchTask?.cancel()
+    volumePrefetchTask = nil
+    volumePrefetchToken &+= 1
+
+    let selectedID = panel.wallpaper?.id
+    let selectedTask = selectedID.map { startOrReuseVolumeRead(for: $0, revision: revision) }
+    let others = activeIDs.filter { $0 != selectedID && volumeReads[$0]?.revision != revision }
+    guard !others.isEmpty else { return }
+
+    let token = volumePrefetchToken
+    volumePrefetchTask = Task { [weak self] in
+      await selectedTask?.value
+      guard let self, !Task.isCancelled, self.isStarted,
+        self.volumePrefetchToken == token, self.input?.snapshotRevision == revision
+      else { return }
+      for id in others {
+        guard !Task.isCancelled, self.isStarted,
+          self.volumePrefetchToken == token, self.input?.snapshotRevision == revision
+        else { return }
+        if self.volumeReads[id]?.revision == revision { continue }
+        let task = self.startOrReuseVolumeRead(for: id, revision: revision)
+        await task.value
+      }
+    }
+  }
+
+  private func startOrReuseVolumeRead(for id: String, revision: UInt64) -> Task<Void, Never> {
+    if let existing = volumeReads[id], existing.revision == revision {
+      return existing.task
+    }
+    volumeReads[id]?.task.cancel()
+    nextVolumeReadToken &+= 1
+    let token = nextVolumeReadToken
     let task = Task { [weak self] in
       guard !Task.isCancelled, let source = self?.source else { return }
       let read = try? await source.statusPanelVolume(of: id)
-      guard let self, !Task.isCancelled, self.isStarted, self.volumeRead?.key == key,
+      guard let self, !Task.isCancelled, self.isStarted, self.volumeReads[id]?.token == token,
         let read, read != self.displayVolumes[id]
       else { return }
       self.displayVolumes[id] = read
     }
-    volumeRead = (key, task)
+    volumeReads[id] = VolumeRead(revision: revision, token: token, task: task)
+    return task
   }
 
-  /// Completes after this read has applied or discarded its result, even if a save replaces it.
-  var volumeReadTask: Task<Void, Never>? { volumeRead?.task }
+  /// Completes after the shown wallpaper's read has applied or discarded its result.
+  var volumeReadTask: Task<Void, Never>? {
+    panel.wallpaper.flatMap { volumeReads[$0.id]?.task }
+  }
 
-  /// Resolves once the cover stamps and the volume asked for so far have been read, so a test
-  /// never sleeps for them.
+  /// Resolves once the cover stamps, prefetched covers and volumes asked for so far have been read,
+  /// so a test never sleeps for them.
   func settled() async {
-    let read = volumeReadTask
-    await covers.settled()
-    await read?.value
+    while true {
+      await covers.settled()
+      let volumePrefetch = volumePrefetchTask
+      let volumePrefetchToken = volumePrefetchToken
+      let readTokens = Set(volumeReads.values.map(\.token))
+      let reads = volumeReads.values.map(\.task)
+      let coverPrefetch = coverPrefetchTask
+      let coverToken = coverPrefetchToken
+      await volumePrefetch?.value
+      for task in reads { await task.value }
+      await coverPrefetch?.value
+      if self.volumePrefetchToken == volumePrefetchToken,
+        Set(volumeReads.values.map(\.token)) == readTokens,
+        self.coverPrefetchToken == coverToken
+      {
+        break
+      }
+    }
   }
 
   // MARK: Starting actions
@@ -303,10 +447,12 @@ final class StatusPanelController {
     try await send(.setVolume(wallpaper: wallpaperID, volume: fraction))
     // DraggableSlider hands control back to the model when this action returns.
     displayVolumes[wallpaperID]?.volume = fraction
-    guard isStarted, panel.wallpaper?.id == wallpaperID, let input else { return }
+    guard isStarted, let input,
+      input.menu.displays.contains(where: { $0.wallpaperID == wallpaperID })
+    else { return }
     // A read already in flight may have sampled the volume before the write.
-    volumeRead?.task.cancel()
-    volumeRead = nil
+    volumeReads[wallpaperID]?.task.cancel()
+    volumeReads.removeValue(forKey: wallpaperID)
     readVolume(revision: input.snapshotRevision)
   }
 

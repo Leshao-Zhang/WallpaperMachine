@@ -879,7 +879,10 @@ entry available without following you across panel pages.
 
 Nothing of it runs while it is closed: it follows the stores, reads the stamps of the covers on
 show (from the Installed covers' cache, never a full-size preview or a live render) and reads
-the wallpaper's volume only from opening to closing, and each opening builds it again.
+the selected display's wallpaper volume first, then prefetches the cover thumbnail and volume of
+the wallpapers assigned to any other displays while the panel stays open (sharing one read when
+displays show the same wallpaper, reusing an in-flight read if you switch early, and keeping the
+**Volume** label steady until the value lands). Each opening builds it again.
 `StatusPanelModel` (`App/Services/Automation/`) decides what it shows and the switcher's draw
 without AppKit; `StatusPanelController` and `StatusPanelView` (`App/Views/ControlPanel/MenuBar/`)
 hold and draw it; `AppDelegate+StatusPanel` routes the click and carries out its commands.
