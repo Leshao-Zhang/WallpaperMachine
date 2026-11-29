@@ -494,14 +494,19 @@ function materialConstantFloats(v) {
 }
 // A constant as the material holds it (a number, or a vector of its width), or what a script
 // stored under a name the material does not have.
-function materialConstantOf(reference, index, store, key) {
-  var live = n.materialConstant(reference, index, key);
+function constantValueOf(live, store, key) {
   if (live === undefined) return store[key];
   if (live.length === 1) return live[0];
   if (live.length === 2) return new Vec2(live[0], live[1]);
   if (live.length === 3) return new Vec3(live[0], live[1], live[2]);
   if (live.length === 4) return new Vec4(live[0], live[1], live[2], live[3]);
   return live;
+}
+function materialConstantOf(reference, index, store, key) {
+  return constantValueOf(n.materialConstant(reference, index, key), store, key);
+}
+function effectPropertyOf(reference, store, key) {
+  return constantValueOf(n.effectMaterialProperty(reference, key), store, key);
 }
 function materialObjectOf(reference, index) {
   var id = reference + '\u0001' + index;
@@ -535,23 +540,23 @@ function effectObjectOf(layer, reference) {
   var found = effectCache.get(reference);
   if (found !== undefined) return found;
   var customName;
-  var object = {};
-  nativeLifetimes.set(object, function () { return n.effectExists(reference); });
-  Object.defineProperty(object, 'name', {
+  var store = Object.create(null);
+  var target = {};
+  Object.defineProperty(target, 'name', {
     get: function () { return customName !== undefined ? customName : n.effectName(reference); },
     set: function (v) { customName = v; },
     enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'visible', {
+  Object.defineProperty(target, 'visible', {
     get: function () { return n.effectVisible(reference); },
     set: function (v) { n.setEffectVisible(reference, !!v); },
     enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'getMaterialCount', {
+  Object.defineProperty(target, 'getMaterialCount', {
     value: function () { return n.effectMaterialCount(reference); },
     writable: true, enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'getMaterial', {
+  Object.defineProperty(target, 'getMaterial', {
     value: function (index) {
       var at = typeof index === 'string' ? n.effectMaterialByName(reference, index) : Number(index);
       if (!(Number.isInteger(at) && at >= 0 && at < n.effectMaterialCount(reference))) return null;
@@ -559,25 +564,55 @@ function effectObjectOf(layer, reference) {
     },
     writable: true, enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'setMaterialProperty', {
+  Object.defineProperty(target, 'setMaterialProperty', {
     value: function (name, value) {
       var values = materialConstantFloats(value);
       if (values.length > 0) n.setMaterialProperty(reference, String(name), values, typeof value === 'number');
     },
     writable: true, enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'executeMaterialFunction', {
+  Object.defineProperty(target, 'executeMaterialFunction', {
     value: function (name) { n.executeMaterialFunction(reference, String(name)); },
     writable: true, enumerable: false, configurable: true
   });
-  effectCache.set(reference, object);
-  return object;
+  Object.defineProperty(target, 'getAnimation', {
+    value: function (name) { return layer.getAnimation(name); },
+    writable: true, enumerable: false, configurable: true
+  });
+  found = new Proxy(target, {
+    get: function (obj, prop) {
+      if (typeof prop !== 'string' || prop in obj) return obj[prop];
+      return effectPropertyOf(reference, store, prop);
+    },
+    set: function (obj, prop, value) {
+      if (typeof prop !== 'string' || prop in obj) {
+        obj[prop] = value;
+        return true;
+      }
+      var values = materialConstantFloats(value);
+      if (values.length > 0 && n.setMaterialProperty(reference, prop, values, typeof value === 'number')) {
+        delete store[prop];
+      } else {
+        store[prop] = value;
+      }
+      return true;
+    }
+  });
+  nativeLifetimes.set(found, function () { return n.effectExists(reference); });
+  effectCache.set(reference, found);
+  return found;
 }
-// What a script on a keyed setting has as `thisObject`: its layer, except that
-// `getAnimation()` with no name is the setting's own animation.
-function settingObjectOf(layer, reference) {
-  var object = Object.create(layer);
-  nativeLifetimes.set(object, function () { return n.hasNode(layer[KEY].key); });
+function particleInstanceObjectOf(layer) {
+  var st = layer[KEY];
+  if (st.particleInstance === null) st.particleInstance = new ParticleInstance(st.key);
+  return st.particleInstance;
+}
+// What a script on a keyed setting has as `thisObject`: its owning object (layer, effect or
+// particle instance), except that `getAnimation()` with no name is the setting's own animation.
+function settingObjectOf(base, layer, reference) {
+  var object = Object.create(base);
+  var alive = nativeLifetimes.get(base);
+  nativeLifetimes.set(object, alive || function () { return n.hasNode(layer[KEY].key); });
   var own = null;
   Object.defineProperty(object, 'getAnimation', {
     value: function (name) {

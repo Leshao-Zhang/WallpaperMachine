@@ -615,14 +615,21 @@ All in `script_runtime_compat_test` and `scene_schema_tests` unless noted.
     and all of them follow the name once a property document supplies it.
   - `ScriptEffectObject.*`: `thisObject.visible` of an effect script, written from
     `init`, `update` and a media handler, switches that effect only (also where a
-    property hid the layer, and with two effects on a layer).
+    property hid the layer, and with two effects on a layer); a script on an effect's
+    shader constant (including handler-only scripts without `update` and shared event
+    listeners capturing `thisObject`) receives that effect as `thisObject` and reads/writes
+    material properties directly (`thisObject.flag`, `tint`, `scale`, `dir` with `rad2deg`)
+    without touching the layer; a particle `instanceoverride` script receives
+    `thisLayer.instance` as `thisObject`; and a handler-only `parallaxDepth` script
+    receives a `Vec2` even when also bound to a scalar slider property.
   - `ScriptKeyedSettingObject.*`: `thisObject.getAnimation()` with no name is a keyed
     constant's own animation (the layer's slide does not play); a named lookup still
     finds the layer's animation; a setting without a timeline finds the layer's first
     unnamed one; a keyed constant whose script exports no `update` rests on its first
     key and plays to its last when the script's `init` or `mediaThumbnailChanged`
     handler calls `play()` (it stayed on the first key, so a cover cross-fade left the
-    previous cover over the current one).
+    previous cover over the current one); and a keyed effect constant still forwards
+    direct effect property writes (`thisObject.tint = ...`) to the effect.
   - `ScriptStartUp.*`, `ScriptInitResult.*`: all `init`s, then all first notices, then
     `update`, in layer order, every tick (a group's transform script made after every layer
     still updates before a later layer's script that reads what it published); a notice may call what a later layer's `init` set up through

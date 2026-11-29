@@ -2012,6 +2012,24 @@ int32_t SceneRuntimeContext::EffectMaterialIndexByName(std::string_view referenc
     return -1;
 }
 
+std::vector<float> SceneRuntimeContext::EffectMaterialProperty(std::string_view reference,
+                                                               std::string_view name) const {
+    if (name.empty()) return {};
+    const auto found = m_effect_objects.find(std::string(reference));
+    if (found == m_effect_objects.end()) return {};
+    for (std::size_t i = 0; i < found->second.passes.size(); ++i) {
+        const auto& pass = found->second.passes[i];
+        if (! pass.aliases.contains(std::string(name))) continue;
+        auto values = EffectMaterialConstant(reference, i, name);
+        if (values.empty()) continue;
+        if (values.size() == 1 && pass.rad2deg.contains(std::string(name))) {
+            values[0] /= 0.017453292f;
+        }
+        return values;
+    }
+    return {};
+}
+
 bool SceneRuntimeContext::SetEffectMaterialProperty(std::string_view reference, std::string_view name,
                                                      std::span<const float> values, bool scalar) {
     if (name.empty() || values.empty() || values.size() > 4) return false;

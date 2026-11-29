@@ -1085,7 +1085,8 @@ constexpr const char* kLibFnNames[kLibFnCount] = {
     X(soundSetMuted) X(puppet) X(puppetName) X(puppetCreate) X(timeline) X(sheet) X(sheetInfo) X(video) \
     X(audioMark) X(audioGeneration) X(audio) X(shortcutValue) X(requestShortcut) X(timeOfDay)       \
     X(effectVisible) X(setEffectVisible) X(effectExists) X(effectCount) X(effectAt) X(effectByName) \
-    X(effectName) X(effectMaterialCount) X(effectMaterialByName) X(setMaterialConstant) X(setMaterialProperty) \
+    X(effectName) X(effectMaterialCount) X(effectMaterialByName) X(effectMaterialProperty) \
+    X(setMaterialConstant) X(setMaterialProperty) \
     X(executeMaterialFunction) X(rotateObjectSpace) X(isCamera) X(storage) X(bone)                \
     X(layerFlag) X(setLayerFlag) X(cursorTarget) X(setCursorTarget) X(sortOrder) X(setSortOrder) \
     X(light) X(setLight) X(soundMember) X(setSoundMember) X(cameraTransforms) X(setCameraTransforms) \
@@ -2485,6 +2486,14 @@ JSValue ScriptEngineContext::NativeCall(int id, int argc, JSValueConst* argv) {
         const double index = num(1);
         if (rt_ == nullptr || index < 0) return JS_UNDEFINED;
         const auto values = rt_->EffectMaterialConstant(str(0), static_cast<std::size_t>(index), str(2));
+        if (values.empty()) return JS_UNDEFINED;
+        JSValue out = JS_NewArray(ctx);
+        for (uint32_t i = 0; i < values.size(); ++i) JS_SetPropertyUint32(ctx, out, i, JS_NewFloat64(ctx, values[i]));
+        return out;
+    }
+    case kNative_effectMaterialProperty: {
+        if (rt_ == nullptr) return JS_UNDEFINED;
+        const auto values = rt_->EffectMaterialProperty(str(0), str(1));
         if (values.empty()) return JS_UNDEFINED;
         JSValue out = JS_NewArray(ctx);
         for (uint32_t i = 0; i < values.size(); ++i) JS_SetPropertyUint32(ctx, out, i, JS_NewFloat64(ctx, values[i]));

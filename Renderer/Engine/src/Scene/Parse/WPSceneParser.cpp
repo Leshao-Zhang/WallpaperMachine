@@ -500,6 +500,27 @@ void MarkSceneRequiresAudioResponse(Scene* scene) {
 /// A setting that a project property or a running script decides.
 bool HasDynamicSetting(const nlohmann::json& value) { return wpscene::SettingIsDriven(value); }
 
+/// A script that only registers scene events: it exports no `update` and calls
+/// `engine.on(`, `scene.on(` or `thisScene.on(`. It is run once, as a scene script
+/// of its layer, rather than attached to the value it was written on.
+bool IsSceneEventScript(std::string_view source) {
+    if (ExportsFunction(source, "update")) return false;
+    for (const std::string_view call : { "engine.on(", "scene.on(", "thisScene.on(" }) {
+        if (source.find(call) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
+/// Whether a setting carries a value/handler script (`init`, `applyUserProperties`,
+/// event handlers, etc.) rather than only registering scene events. Includes scripts
+/// that export no `update` so their handlers still attach and run.
+bool HasPropertyScript(const nlohmann::json& setting) {
+    if (! setting.is_object()) return false;
+    const auto script = setting.find("script");
+    return script != setting.end() && script->is_string() &&
+           ! IsSceneEventScript(script->get_ref<const std::string&>());
+}
+
 /// A visibility only a reload changes: the authored value, or one of the
 /// wallpaper's own properties, which reparse the scene when they change.
 /// Anything handed to a script can change from one frame to the next.
@@ -1101,23 +1122,26 @@ void ResolveUserEffectVisibility(ParseContext& context,
 
 // Hands a built effect its visibility: fixed, or followed from the script that
 // decides it, and lists authored effects on the layer for `thisLayer.getEffect`.
-void RegisterScriptedEffectVisibility(
+// Returns the registered effect reference (empty when no effect object was registered).
+std::string RegisterScriptedEffectVisibility(
     ParseContext& context, const wpscene::WPImageEffect& source,
     const std::shared_ptr<SceneImageEffect>& effect, std::string_view runtime_name,
     std::vector<SceneRuntimeContext::EffectMaterialPass> passes = {},
     bool is_authored_effect = false) {
     effect->visible = source.visible;
-    if (context.scene->runtime == nullptr) return;
-    if (! source.scripted_visible && ! is_authored_effect) return;
+    if (context.scene->runtime == nullptr) return {};
+    if (! source.scripted_visible && ! is_authored_effect) return {};
     auto& runtime   = *context.scene->runtime;
     const auto& effect_name = source.instance_name;
     auto  reference = runtime.RegisterEffectObject(
         runtime_name, effect, effect_name, std::move(passes), is_authored_effect);
-    if (! source.scripted_visible) return;
-    // The script that decides the effect's visibility has the effect as its `thisObject`.
-    runtime.RegisterEffectVisibility(
-        effect, ResolveBoolSetting(runtime, source.visible_setting, runtime_name, -1,
-                                   std::move(reference)));
+    if (source.scripted_visible) {
+        // The script that decides the effect's visibility has the effect as its `thisObject`.
+        runtime.RegisterEffectVisibility(
+            effect, ResolveBoolSetting(runtime, source.visible_setting, runtime_name, -1,
+                                       reference));
+    }
+    return reference;
 }
 
 // The keys of a text object that are baked into the card's pixels when the layer
@@ -1415,10 +1439,12 @@ ConstantTimelineTable BuildConstantTimelines(SceneRuntimeContext& runtime,
 }
 
 /// The constants of one material pass that a property, a script or a timeline
-/// drives, registered with the runtime on the material (R45, R46).
+/// drives, registered with the runtime on the material (R45, R46). When the pass
+/// belongs to an effect, `effect_reference` binds any script's `thisObject` to it.
 void RegisterDrivenMaterialConstants(ParseContext& context, const std::shared_ptr<SceneMaterial>& material,
                                      const wpscene::WPMaterial& wpmat, const WPShaderInfo& info,
-                                     std::string_view layer_name) {
+                                     std::string_view layer_name,
+                                     std::string_view effect_reference = {}) {
     auto* runtime = context.scene->runtime.get();
     if (runtime == nullptr || material == nullptr) return;
 
@@ -1438,9 +1464,12 @@ void RegisterDrivenMaterialConstants(ParseContext& context, const std::shared_pt
                     own_clock = runtime->RegisterSettingClock(std::move(clock));
                 }
             }
-            auto       value = lanes == 0 ? ResolveStringSetting(*runtime, setting, layer_name)
-                                          : ResolveVectorSetting(*runtime, setting, lanes, layer_name,
-                                                                 std::move(own_clock));
+            auto       value = lanes == 0
+                                   ? ResolveStringSetting(*runtime, setting, layer_name,
+                                                          std::string(effect_reference))
+                                   : ResolveVectorSetting(*runtime, setting, lanes, layer_name,
+                                                          std::move(own_clock),
+                                                          std::string(effect_reference));
             runtime->RegisterMaterialConstant(material, entry.uniform, std::move(value));
         } else if (const auto timeline = timelines.find(entry.key); timeline != timelines.end()) {
             // A script that exports no `update` leaves the timeline the value, and its
@@ -1449,11 +1478,25 @@ void RegisterDrivenMaterialConstants(ParseContext& context, const std::shared_pt
             std::unique_ptr<DynamicValue> value;
             if (setting.contains("script")) {
                 value = ResolveVectorSetting(*runtime, setting, entry.constant->value.size(), layer_name,
-                                             timeline->second->playback);
+                                             timeline->second->playback, std::string(effect_reference));
             } else {
                 value = std::make_unique<DynamicValue>(0.0f);
             }
             runtime->RegisterMaterialConstant(material, entry.uniform, std::move(value), timeline->second);
+        } else if (HasPropertyScript(setting)) {
+            const auto lanes = entry.constant->value.size();
+            auto       value = lanes == 0
+                                   ? ResolveStringSetting(*runtime, setting, layer_name,
+                                                          std::string(effect_reference))
+                                   : ResolveVectorSetting(*runtime, setting, lanes, layer_name, {},
+                                                          std::string(effect_reference));
+            runtime->RegisterMaterialConstant(material, entry.uniform, std::move(value));
+        } else if (setting.is_object()) {
+            if (const auto script = setting.find("script");
+                script != setting.end() && script->is_string() &&
+                IsSceneEventScript(script->get_ref<const std::string&>())) {
+                context.scene_scripts.emplace_back(script->get<std::string>(), std::string(layer_name));
+            }
         }
     }
 }
@@ -2342,6 +2385,15 @@ void RegisterAlphaSetting(ParseContext& context, const std::string& key,
         return;
     }
     runtime->RegisterNodeAlpha(key, materials, authored);
+    if (HasPropertyScript(setting)) {
+        auto value = ResolveFloatSetting(*runtime, setting, key);
+        runtime->RegisterDynamicValueListener(
+            std::move(value),
+            [materials](const DynamicValue& now) {
+                for (const auto& material : materials) SetMaterialAlpha(*material, now.getFloat());
+            },
+            false);
+    }
 }
 
 void RegisterLayerAlphaDrivers(ParseContext& context, const std::string& key,
@@ -2363,6 +2415,8 @@ void RegisterLayerTint(ParseContext& context, const std::string& key, const nloh
         } else if (const auto animation = ResolveVec3Animation(*runtime, key, *color);
                    animation != nullptr) {
             runtime->RegisterMaterialColorAnimation(tinted, animation);
+        } else if (HasPropertyScript(*color)) {
+            runtime->BindMaterialColor(key, tinted, ResolveVec3Setting(*runtime, *color, key), false);
         } else if (color->contains("script") || tinted.size() > 1) {
             // Event-only scripts and multi-material static layers retain their
             // existing mutation recipients, but a static value is not a driver:
@@ -2375,7 +2429,7 @@ void RegisterLayerTint(ParseContext& context, const std::string& key, const nloh
                                    std::make_unique<DynamicValue>(Vector3f(authored.data())), false);
     }
     if (const auto brightness = entry.find("brightness");
-        brightness != entry.end() && HasDynamicSetting(*brightness)) {
+        brightness != entry.end() && (HasDynamicSetting(*brightness) || HasPropertyScript(*brightness))) {
         runtime->BindMaterialBrightness(
             context.scene->hdr ? tinted : std::vector<std::shared_ptr<SceneMaterial>> {},
             ResolveFloatSetting(*runtime, *brightness, key));
@@ -2654,7 +2708,6 @@ bool BuildEffect(ParseContext& context, const wpscene::WPImageObject& image,
     effect_passes.reserve(built.size());
     for (auto& entry : built) {
         effect->nodes.push_back(SceneImageEffectNode { .output = entry.output, .sceneNode = entry.node });
-        RegisterDrivenMaterialConstants(context, entry.material, entry.authored, entry.info, key);
         // A pass that takes white takes no alpha of the layer's either, driven or not: what
         // reaches it has the alpha in it already.
         if (! white_tint && ! is_closing_pass) {
@@ -2670,8 +2723,11 @@ bool BuildEffect(ParseContext& context, const wpscene::WPImageObject& image,
         });
     }
     LowerEffectCommands(source, fbo_map, scene, effect->commands);
-    RegisterScriptedEffectVisibility(
+    const std::string effect_ref = RegisterScriptedEffectVisibility(
         context, source, effect, key, std::move(effect_passes), is_authored_effect);
+    for (auto& entry : built) {
+        RegisterDrivenMaterialConstants(context, entry.material, entry.authored, entry.info, key, effect_ref);
+    }
     chain.AddEffect(effect);
     if (built_out != nullptr) *built_out = effect;
     return true;
@@ -3123,17 +3179,6 @@ struct EntryPlan {
     uint32_t    light_ordinal { 0 };
 };
 
-/// A script that only registers scene events: it exports no `update` and calls
-/// `engine.on(`, `scene.on(` or `thisScene.on(`. It is run once, as a scene script
-/// of its layer, rather than attached to the value it was written on.
-bool IsSceneEventScript(std::string_view source) {
-    if (ExportsFunction(source, "update")) return false;
-    for (const std::string_view call : { "engine.on(", "scene.on(", "thisScene.on(" }) {
-        if (source.find(call) != std::string_view::npos) return true;
-    }
-    return false;
-}
-
 /// Queues the scene-event scripts among the bindings of a layer.
 void QueueSceneScripts(ParseContext& context, const nlohmann::json& bindings,
                        const std::string& key) {
@@ -3487,6 +3532,27 @@ std::shared_ptr<SceneNode> MakePlainLayerNode(ParseContext& context, const nlohm
                                           base.scale_setting, base.angles_setting, animate);
         }
         QueueSceneScripts(context, base.field_bindings, plan.key);
+
+        if (const auto pd = entry.find("parallaxDepth");
+            pd != entry.end() && (HasDynamicSetting(*pd) || HasPropertyScript(*pd))) {
+            const bool driven = HasDynamicSetting(*pd);
+            auto bind_parallax = [&context, key = plan.key, setting = *pd, driven]() {
+                auto* const live = context.scene->runtime.get();
+                if (live == nullptr) return;
+                live->RegisterDynamicValueListener(
+                    ResolveVectorSetting(*live, setting, 2, key),
+                    [live, key](const DynamicValue& now) {
+                        const auto lanes = now.getVec2();
+                        if (lanes.allFinite()) live->SetNodeParallaxDepth(key, lanes);
+                    },
+                    driven);
+            };
+            if (! context.bind_now && has_script(*pd)) {
+                context.deferred_bindings.push_back(std::move(bind_parallax));
+            } else {
+                bind_parallax();
+            }
+        }
 
         // Visibility: the authored flag, or the value a property or script gives it,
         // which the runtime then keeps following. A hidden node that only a reload can
@@ -6042,7 +6108,9 @@ std::function<void()> FollowParticleOverride(ParseContext& context, const nlohma
     for (const auto& [name, field] : kNumbers) {
         const auto setting = block->find(name);
         if (setting == block->end()) continue;
-        if (! HasDynamicSetting(*setting)) {
+        const bool driven   = HasDynamicSetting(*setting);
+        const bool scripted = ! driven && HasPropertyScript(*setting);
+        if (! driven && ! scripted) {
             if (setting->is_object() && ! setting->contains("script")) {
                 if (auto curve = ResolveScalarAnimation(*setting)) {
                     keyed->numbers.emplace_back(runtime->RegisterScalarAnimation(key, std::move(*curve)), field);
@@ -6050,11 +6118,14 @@ std::function<void()> FollowParticleOverride(ParseContext& context, const nlohma
             }
             continue;
         }
-        auto value = ResolveFloatSetting(*runtime, *setting, key);
-        runtime->RegisterDynamicValueListener(std::move(value), [over, field = field](const DynamicValue& now) {
-            const float next = now.getFloat();
-            if (std::isfinite(next)) (*over).*field = next;
-        });
+        auto value = ResolveFloatSetting(*runtime, *setting, key, -1, "particle:");
+        runtime->RegisterDynamicValueListener(
+            std::move(value),
+            [over, field = field](const DynamicValue& now) {
+                const float next = now.getFloat();
+                if (std::isfinite(next)) (*over).*field = next;
+            },
+            driven);
     }
     const auto lanes_into = [](std::array<float, 3>& out, const DynamicValue& now) {
         const auto lanes = now.getVec3();
@@ -6065,12 +6136,16 @@ std::function<void()> FollowParticleOverride(ParseContext& context, const nlohma
     const auto follow_vec3 = [&](const char* name, std::array<float, 3>* lanes, bool* set) {
         const auto setting = block->find(name);
         if (setting == block->end()) return;
-        if (HasDynamicSetting(*setting)) {
-            runtime->RegisterDynamicValueListener(ResolveVec3Setting(*runtime, *setting, key),
-                                                  [over, lanes_into, lanes, set](const DynamicValue& now) {
-                                                      lanes_into(*lanes, now);
-                                                      if (set != nullptr) *set = true;
-                                                  });
+        const bool driven   = HasDynamicSetting(*setting);
+        const bool scripted = ! driven && HasPropertyScript(*setting);
+        if (driven || scripted) {
+            runtime->RegisterDynamicValueListener(
+                ResolveVec3Setting(*runtime, *setting, key, Vec3SettingSemantic::Generic, {}, "particle:"),
+                [over, lanes_into, lanes, set](const DynamicValue& now) {
+                    lanes_into(*lanes, now);
+                    if (set != nullptr) *set = true;
+                },
+                driven);
         } else if (setting->is_object() && ! setting->contains("script")) {
             if (auto animation = ResolveVec3Animation(*runtime, key, *setting)) {
                 keyed->vectors.emplace_back(std::move(animation), lanes, set);
@@ -6778,7 +6853,22 @@ void LoadShapeEntry(ParseContext& context, ParsedLayer& layer, const nlohmann::j
     auto mesh = MakeQuadMesh(positions, uvs);
     mesh->AddMaterial(std::move(scene_material));
     layer.node->AddMesh(mesh);
-    RegisterDrivenMaterialConstants(context, mesh->MaterialSlotPtr(0), material, loaded.info, plan.key);
+    std::string effect_ref;
+    if (auto* runtime = context.scene->runtime.get(); runtime != nullptr) {
+        auto shape_effect = std::make_shared<SceneImageEffect>();
+        shape_effect->visible = last->visible;
+        std::vector<SceneRuntimeContext::EffectMaterialPass> effect_passes;
+        effect_passes.push_back(SceneRuntimeContext::EffectMaterialPass {
+            .node          = layer.node,
+            .material      = mesh->MaterialSlotPtr(0),
+            .aliases       = { loaded.info.alias.begin(), loaded.info.alias.end() },
+            .material_name = material.shader,
+            .rad2deg       = { loaded.info.alias_rad2deg.begin(), loaded.info.alias_rad2deg.end() },
+        });
+        effect_ref = runtime->RegisterEffectObject(
+            plan.key, shape_effect, last->instance_name, std::move(effect_passes), true);
+    }
+    RegisterDrivenMaterialConstants(context, mesh->MaterialSlotPtr(0), material, loaded.info, plan.key, effect_ref);
     if (context.shader_updater != nullptr) {
         WPShaderValueData data;
         data.renderTargets = loaded.render_targets;

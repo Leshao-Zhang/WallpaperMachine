@@ -406,6 +406,10 @@ public:
     /// pass has no such constant.
     std::vector<float> EffectMaterialConstant(std::string_view reference, std::size_t pass_index,
                                               std::string_view name) const;
+    /// Reads a material property alias directly from an effect (the first pass defining `name`),
+    /// reversing `rad2deg` on scalar angles to match `SetEffectMaterialProperty`.
+    std::vector<float> EffectMaterialProperty(std::string_view reference,
+                                              std::string_view name) const;
     bool          SetEffectMaterialProperty(std::string_view reference, std::string_view name,
                                             std::span<const float> values, bool scalar);
     bool          SetEffectMaterialConstant(std::string_view reference, std::size_t pass_index,

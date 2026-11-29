@@ -330,7 +330,17 @@ constants by material name or uniform; a read answers the value the material hol
 scene's authored value, or the shader's default until something writes it) as a number or a
 `Vec2` to `Vec4` by the constant's width.
 `setMaterialProperty` writes every pass declaring the alias, converting displayed degrees
-to radians for `conversion: "rad2deg"`. Material constants retain floating-point storage,
+to radians for `conversion: "rad2deg"`. Direct property reads and writes on an effect
+object (`effect.stage`, `effect.scale`, etc.) forward to the same material-property
+aliases (reversing `rad2deg` on reads) and fall back to a script-owned property store
+for unknown names, leaving the layer's own properties untouched. A script on an effect
+pass's shader constant — including handler-only scripts exporting `init` or
+`applyUserProperties` without `update` — receives that effect as `thisObject` (with
+`getAnimation()` still returning the setting's own timeline when keyed); a script on a
+particle layer's `instanceoverride` receives `thisLayer.instance` as `thisObject`, and
+handler-only scripts on layer `color`, `alpha`, `brightness` and `parallaxDepth`
+(coercing scalar user properties to `Vec2`/`Vec4` on vector settings) attach and run
+their handlers as well. Material constants retain floating-point storage,
 including the raw float bits observed by a shader uniform declared as `int`, as in
 Wallpaper Engine. `lookAt(target, up)` turns a layer toward a point in its parent's
 coordinate space, keeping its origin; `lookAtYaw` first removes the direction's

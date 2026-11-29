@@ -84,8 +84,9 @@ function make(factory, kind, layerName, animIndex, effectRef, animRef) {
   var object = layer;
   if (layer !== undefined) {
     if (animIndex >= 0) object = animationLayerOf(layerKey, animIndex);
+    else if (effectRef === 'particle:') object = particleInstanceObjectOf(layer);
     else if (effectRef) object = effectObjectOf(layer, effectRef);
-    else if (animRef) object = settingObjectOf(layer, animRef);
+    if (animRef) object = settingObjectOf(object, layer, animRef);
   }
   var hooks = {};
   var scene = Object.create(sceneProxy);
