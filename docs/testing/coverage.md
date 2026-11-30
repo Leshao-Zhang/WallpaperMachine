@@ -152,6 +152,24 @@ unattached `CAMetalLayer`s and injected notification and encoding services:
 - Retention: frame URLs are immutable and pruned only after every Space updates;
   displays on the current-Space fallback or with an unreadable Space keep a
   bounded number of the newest posters.
+- Names, pruning and originals as tables (`DesktopWallpaperLedgerPosterTests`, a real
+  ledger over desktops the test lays out): a poster's file name, byte for byte, as its
+  display, its original or its frame changes; which of six dated posters a pass that
+  writes nothing keeps, for each way it sees the display, the poster the display's
+  first desktop shows and what the lock screen's journal names, with a legacy poster
+  always kept; and what a desktop showing an inherited picture goes back to, for every
+  combination of another desktop's picture, the display's visible picture, the
+  journal's original for the display and two other displays' pictures.
+  `PosterNameTests`, `PosterRetentionTests` and `OriginalFallbacksTests` take the
+  same three decisions alone: the names the ledger gave, a name of its own for every
+  combination of two displays, originals and frames, and none for an original JSON
+  cannot hold; which posters go for every combination of how the census saw their
+  display, which of them something shows and whether the two oldest were written in
+  the same second, with the dates asked; and what two displays go back to for every
+  combination of a desktop's picture, a visible one and a journaled one for each and a
+  legacy original, with the desktops asked in order, plus the ties: the first listed
+  desktop, the first journaled original, the first display in display order, the
+  journal's first original of all, and a display only the public API lists, asked twice.
 - Frames: the frame a ready notification carries keeps its channel order as a picture
   and is refused when a value is missing or mistyped, its byte count does not fill its
   size, or it is larger than the encoder reads back; a frame asked for by a wallpaper
