@@ -1180,6 +1180,20 @@ need an authorized runtime check
   and a muted clip with two enabled tracks keeps the platform's own choice. Whether
   switching the track on a playing clip disturbs its picture on a real output is not
   checked.
+- Spans, in `NativeVideoWallpaperHostSpanTests` over four displays and the span fake
+  (`FakeSpanVideoSurface`, shared with `DisplaySpanGeometryTests`): which display leads a
+  group (the display it is heard from, else one already playing the clip on its own and
+  following no one, else the lowest), each leader opening before any follower with its layout
+  over the group before a follower attaches, one read for the group, what turning span off
+  or on, moving the sound and a display leaving the group stop and open, and a leader that
+  cannot lend its player leaving each display its own; a follower's phase as it attaches and
+  after its leader's first picture, for every combination of the two surfaces' readiness,
+  paused offers and hidden displays; and a failed leader failing its followers while a
+  failed follower fails alone. `NativeVideoSpanPlanTests` takes the decision alone: a pair's
+  leader and the displays asked about, for every combination of where each display is heard
+  from and which already plays the clip alone, with span on and off; groups of three, groups
+  decided one by one in the order of their lowest display, the grouping by wallpaper and
+  admission key, each display's role, and the order displays open in.
 - The metadata-read bound, in the host suite with a hand-fired clock
   (`ManualSleeper`) and a read held open by a gate: a read that never returns is
   abandoned after the limit for its storage (8, 30 or 60 seconds, per class) and the
