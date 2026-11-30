@@ -298,6 +298,33 @@ struct DisplayPlaylist: Codable, Equatable, Sendable {
     /// Whether this playlist changes wallpaper on a timer, and so has a next change to date.
     var hasTimer: Bool { mode == .rotate && trigger == .interval }
 
+    /// Whether this playlist, edited from `before`, starts a fresh wait for its next change: a new
+    /// mode, trigger, interval or day and night time does, and the scheduler dates it.
+    func restartsDeadline(from before: DisplayPlaylist) -> Bool {
+        mode != before.mode || trigger != before.trigger || interval != before.interval
+            || dayStart != before.dayStart || nightStart != before.nightStart
+    }
+
+    /// Whether this playlist, edited from `before`, starts a fresh shuffle round. A round belongs
+    /// to the wallpapers it was drawn from and to a rotation that is running: a new source,
+    /// collection, order or mode starts one, and so does a new query when the playlist is smart
+    /// after the edit, compared as the query in force (`effectiveSmartQuery`).
+    func restartsRound(from before: DisplayPlaylist) -> Bool {
+        source != before.source || collectionID != before.collectionID
+            || (source == .smart && effectiveSmartQuery != before.effectiveSmartQuery)
+            || order != before.order || mode != before.mode
+    }
+
+    /// This playlist without the wallpapers in `ids`: they leave the list, and a day or night
+    /// choice of one of them is cleared.
+    func removing(_ ids: Set<String>) -> DisplayPlaylist {
+        var kept = self
+        kept.wallpaperIDs.removeAll(where: ids.contains)
+        if let day = dayWallpaperID, ids.contains(day) { kept.dayWallpaperID = nil }
+        if let night = nightWallpaperID, ids.contains(night) { kept.nightWallpaperID = nil }
+        return kept
+    }
+
     /// A minute of the day, or nil when `value` is missing or outside 0..<1440.
     static func minuteOfDay(_ value: Int?) -> Int? {
         guard let value, (0..<minutesPerDay).contains(value) else { return nil }

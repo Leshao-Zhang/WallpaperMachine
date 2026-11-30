@@ -373,37 +373,32 @@ final class PlaylistScheduler {
                 store.schedule(display, at: nil)
                 if let unlock, handledUnlock[display] != unlock.id, running, !inFlight.contains(display) {
                     handledUnlock[display] = unlock.id
-                    rotate(display, playlist: playlist, answering: unlock.id)
+                    rotate(display, playlist: playlist, reason: .unlock(unlock.id))
                 }
             case .rotate:
                 settle(display, nil)
                 let revision = store.revisions[display] ?? 0
                 // Showing again ends the stretch out of sight a change was made in.
                 let changedOutOfSight = (running ? changedUnseen.removeValue(forKey: display) : changedUnseen[display]) == revision
-                let interval = Self.seconds(playlist.interval)
-                guard let due = store.nextChange[display] else {
-                    let next = date.addingTimeInterval(interval)
+                let facts = PlaylistRotationStep.Facts(
+                    now: date, interval: Self.seconds(playlist.interval), due: store.nextChange[display],
+                    playing: running, changeUnderWay: inFlight.contains(display), changedOutOfSight: changedOutOfSight)
+                switch PlaylistRotationStep.classify(facts, isOutOfSight: { isUnseen(display) }) {
+                case .date(let next):
                     store.schedule(display, at: next)
                     earliest = min(earliest ?? next, next)
-                    continue
-                }
-                if running, changedOutOfSight {
-                    // What the user sees now is new to them: it gets a whole interval.
-                    let next = date.addingTimeInterval(interval)
-                    store.schedule(display, at: next)
-                    earliest = min(earliest ?? next, next)
-                } else if due > date {
+                case .wait(let due):
                     earliest = min(earliest ?? due, due)
-                } else if inFlight.contains(display) {
-                    // The change under way dates the next one.
-                } else if running {
+                case .changeUnderWay, .waitForDisplay:
+                    break
+                case .dueWhilePlaying(let due):
                     if let until = clipWait(on: display, playlist: playlist, due: due, revision: revision, at: date) {
                         waitingForClip.insert(display)
                         earliest = min(earliest ?? until, until)
                     } else {
                         rotate(display, playlist: playlist)
                     }
-                } else if !changedOutOfSight, isUnseen(display) {
+                case .dueOutOfSight:
                     AppLog.info("playlist: display \(display) is out of sight, so it changes behind the windows")
                     rotate(display, playlist: playlist)
                 }
@@ -578,7 +573,7 @@ final class PlaylistScheduler {
         guard needsWarm || canSkip(display) else { return false }
         // Asking for a change is asking a display the user emptied to be filled.
         store.setHold(nil, on: display)
-        rotate(display, playlist: playlist, requested: true)
+        rotate(display, playlist: playlist, reason: .requested)
         return true
     }
 
@@ -595,10 +590,9 @@ final class PlaylistScheduler {
         evaluate()
     }
 
-    /// A change the timer brings waits while the display cannot play, and is made while it is
-    /// only out of sight; a `requested` one does not wait. `answering` names the unlock this
-    /// change is for, when it is for one: that one waits until the display shows.
-    private func rotate(_ display: String, playlist: DisplayPlaylist, requested: Bool = false, answering unlockID: UInt64? = nil) {
+    /// Changes `display` to its next wallpaper for `reason`, which says whether what the display
+    /// is doing still lets the change run when its turn comes (`PlaylistChangeReason.mayRun`).
+    private func rotate(_ display: String, playlist: DisplayPlaylist, reason: PlaylistChangeReason = .timer) {
         let revision = store.revisions[display] ?? 0
         // This is the change a wait for the video was holding back, or one asked for instead.
         endClipWait(display)
@@ -614,7 +608,7 @@ final class PlaylistScheduler {
                 // A change for an unlock that never got its turn because the display stopped
                 // playing meanwhile is made when it plays again, if the unlock is still recent.
                 // One that is not playing gives no evaluation a reason to start it again at once.
-                if let unlockID, !attempted, handledUnlock[display] == unlockID, !isRunning(display) {
+                if case .unlock(let unlockID) = reason, !attempted, handledUnlock[display] == unlockID, !isRunning(display) {
                     handledUnlock[display] = nil
                 }
                 if remade {
@@ -644,8 +638,8 @@ final class PlaylistScheduler {
                     let applied = try await activate(display) { [self] in
                         guard !observers.isEmpty, (store.revisions[display] ?? 0) == revision,
                             displays().contains(display),
-                            requested || requestedWhileInFlight.contains(display) || isRunning(display)
-                                || (unlockID == nil && isUnseen(display)),
+                            reason.mayRun(askedMeanwhile: requestedWhileInFlight.contains(display),
+                                isPlaying: { isRunning(display) }, isOutOfSight: { isUnseen(display) }),
                             // The user may have emptied the display while this change waited.
                             store.holds[display] == nil
                         else { return nil }

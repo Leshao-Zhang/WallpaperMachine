@@ -410,7 +410,7 @@ left out of a backup too.
 | Model | `App/Services/Playlist/WallpaperPlaylist.swift`, `App/Services/Library/WallpaperMetadataStore.swift` |
 | Candidates, next pick, day and night | `App/Services/Playlist/PlaylistPlanner.swift`, `App/Services/Playlist/SmartPlaylistManifestCache.swift` |
 | Persistence and dates | `App/Services/Playlist/PlaylistStore.swift` |
-| Timer and switching | `App/Services/Playlist/PlaylistScheduler.swift`, wired in `AppDelegate.startPlaylistScheduler` |
+| Timer and switching | `App/Services/Playlist/PlaylistScheduler.swift`, wired in `AppDelegate.startPlaylistScheduler`; what one evaluation does for a timed rotation in `PlaylistRotationStep.swift`, and whether a change that waited for its turn is still made in `PlaylistChangeReason.swift` |
 | The end of a video's pass | `NativeVideoWallpaperHost.watchClipEnd`, and `watchNextLoop` in `NativeVideoPlayer.swift` and `Shared/WebMPlayer.swift` |
 | Panel actions | `editPlaylist`, `playPlaylist`, `addToPlaylist`, `removeFromPlaylist`, `reorderPlaylist`, `clearPlaylistFailures`, `skipPlaylist`, `resumePlaylist`, `setSleepTimer` in `App/Views/ControlPanel/Model/PanelController+Playlists.swift`; metadata actions in `Model/PanelController+Metadata.swift`; the menus' rules in `Model/PlaylistEdit.swift` |
 | Panel | Settings → Displays in `App/Views/ControlPanel/Settings/Sections/DisplaysPlaylistRows.swift` and `DisplaysSmartPlaylistRows.swift`, with drag and button ordering in `DisplaysOrderEditor.swift` and the page state in `Settings/DisplaysSettingsModel.swift`; the inspector's **Rating & tags** card in `Inspector/MetadataCard.swift` and playlist item / Installed's **Add to playlist** in `Inspector/` and `Library/`; Installed's Play and its order menu in `Library/InstalledScopeBar.swift`, the collection's Play and Shuffle in `Library/CollectionsFilterGroup.swift`; Now Playing's playlist and Sleep Timer in `Shell/NowPlayingPlaylist.swift` |
@@ -420,12 +420,14 @@ left out of a backup too.
 
 `PlaylistPlannerTests` (candidates, order, shuffle rounds, day and night
 boundaries including a wrap past midnight and a daylight-saving day, decoding),
-`PlaylistStoreTests` (persistence, a fresh wait after a new rhythm, removal from
-every playlist, re-dating without a change, persisted reorder and stale-order
+`PlaylistStoreTests` (persistence, a fresh wait after a new rhythm and, field by field, which
+edit restarts the wait and which the shuffle round, removal from every playlist with a new
+revision only for the displays that named the wallpaper, re-dating without a change, persisted reorder and stale-order
 rejection, a shuffle round surviving a relaunch and being dropped when its source,
 collection, order or mode changes, when the playlist behind it is gone or was
 restored, and for an in-order rotation, pruned for deleted wallpapers, capped, and
-ignored when unreadable), `PlaylistSchedulerTests` (a waited interval, a change that fell due
+ignored when unreadable), `DisplayPlaylistTests` (the same rows asked of the playlist
+itself: what an edit restarts and what deleting wallpapers leaves of it), `PlaylistSchedulerTests` (a waited interval, a change that fell due
 while paused happening once, day and night with
 a manual choice left alone, Change now, nothing playable, bounded failure skipping,
 cooldown expiry, cancellation, manual-command precedence and a rotation giving
@@ -446,7 +448,14 @@ Change now or turning the option off ending it, and one change per display for o
 `PanelPlaylistActionsTests` and `PanelPlanActionsTests` (the actions' validation, the trigger
 and the held state, Next change naming the latest time while a change waits for a video, and
 Play: the source, order and kept interval, the change at once, an emptied
-display filled, and a source with nothing that can play refused) with `PanelLibraryActionsTests` (Now Playing's Next wallpaper). `WallpaperPresentationPolicyTests` checks the unlock edge: once per unlock, also
+display filled, and a source with nothing that can play refused) with `PanelLibraryActionsTests` (Now Playing's Next wallpaper).
+`PlaylistSchedulerRotationTests` drives one evaluation of a timed rotation through the real
+scheduler with a command slot the test holds, two displays due in the same pass included, and
+checks, for every reason a change is made against everything its turn can find, whether a change
+that waited for its turn is still made. `PlaylistRotationStepTests` takes the step itself through
+every deadline and state, and asks whether a display is out of sight only when the answer decides
+it. `PlaylistChangeReasonTests` does the same for why a change is made: every reason against
+everything its turn can find, and what each reason asks to know. `WallpaperPresentationPolicyTests` checks the unlock edge: once per unlock, also
 when the notification was missed, after a wake or a user switch, and never at start or
 stop. `WallpaperBackupTests` checks that a backup carries the trigger and the video option and
 rejects an unknown trigger or an option that is not a yes or no. `NativeVideoWallpaperHostTests`
