@@ -674,6 +674,24 @@ pre-Sparkle installation with the DMG require the [manual smoke test](manual-smo
   full-size preset archives and manifest preflight. `PanelStorageActionsTests` and
   `StorageSettingsModelTests` (Panel) turn the Storage page's choices into the
   requested pending restore and open no file panels.
+- `WallpaperBackupPreferenceCatalogTests` — what a backup may carry from this Mac's
+  preferences: the allowed keys spelled out, one row per key with a value the app stores
+  and values it never would (and whose error refuses each: the backup's, the decoder's or
+  the owning store's), no key with two rows, an export that holds the allowed keys only
+  with every stored value passing the restore check unchanged, a key off the list judged
+  as a Boolean, and a whole-number preference refusing fractions, numbers that are not
+  finite and Booleans. `WallpaperBackupPreferenceRuleTests` — the three kinds of row: a
+  plain value asks its field rule, an archive hands its store the bytes, JSON decodes
+  before the record is judged, and the store's or the decoder's error comes out as thrown.
+- `PortableRecordSchemaParityTests` — the same raw playlist, smart-query and metadata
+  records put to the backup's restore check and to a sync folder snapshot. Each row says
+  what both answer (a valid record, each field with the wrong kind of value or out of
+  range, an unknown key, `null` where it is allowed and where it is not) and, for the
+  snapshot, which of its errors. A row where the two differ says why: the ids a backup of
+  this Mac takes and a sync folder does not, the snapshot's limit on a list of wallpapers,
+  and a smart query's tag list reported with the metadata error. What holds the records
+  (the count limits, the saved playlist around a playlist) is each side's own, a number
+  that is not finite gets past neither, and what the models encode passes both.
 - `StorageVolumeMonitorTests` — the drive of a library kept on another disk, as a
   folder under a temporary `WALLPAPER_MACHINE_HOME` whose mount notifications go to a
   private center: ejecting or unplugging it stops every wallpaper through the
@@ -1826,6 +1844,16 @@ once) and not after the star was chosen, the Discord invitation after 21 days an
 of use, last of all and once for good, not after joining from About or the Help menu, and
 state saved by earlier builds still loads (before the invitation, with it unspent). `Support/` also holds the shared fixtures
 (`TemporaryDefaults`, `TestAppLanguage`, bridge snapshots).
+
+`StrictJSONValueTests` — a Boolean is never read as a number and a number never as a
+Boolean, for Swift values, `NSNumber`s and what `JSONSerialization` and a property list
+hand back; a whole number refuses a fraction, an infinity, NaN and a value no `Int` holds.
+
+`RawJSONSchemaTests` — each field rule (a Boolean, one of an enum's raw values, a whole
+number, a finite number, a string, a list of strings, an object, any of them or `null`)
+takes its own kind of value and no other; a schema refuses a key it does not have before it reads a value,
+lets an absent field pass, and names the keys that lead to the field that broke it, also
+through an object inside.
 
 ## Telemetry
 
