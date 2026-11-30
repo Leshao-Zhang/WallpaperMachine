@@ -4,8 +4,8 @@ use kameo::actor::ActorRef;
 use kameo::error::SendError;
 use kameo::message::{Context, Message};
 use kameo::reply::DelegatedReply;
+use wallpaper_core::DisplaySnapshotEntry;
 use wallpaper_core::project::{ScalingMode, SceneDesc, SceneHandle};
-use wallpaper_core::{DisplaySnapshotEntry, EngineError};
 
 use crate::actor::messages::{
     ApplyWallpaperOptions, CancelWallpaperOptions, EjectWallpaperFromDisplay, SetDisplayEnabled,
@@ -15,14 +15,16 @@ use crate::actor::messages::{
 use crate::actor::state_values::PreparedApply;
 use crate::api::{
     BridgeDisplayMode, BridgeDisplayMutationBundle, BridgeDisplaySettingsRow, BridgeError,
-    BridgeScalingMode, BridgeWallpaperEntry, BridgeWallpaperMutationBundle,
+    BridgeScalingMode, BridgeWallpaperEntry, BridgeWallpaperMutationBundle, engine_error,
 };
 use crate::config::{
     AppConfig, MonitorRender, MonitorSettingsCfg, SerializedSelector, WallpaperConfig,
     stored_frame_rate,
 };
 use crate::display::{DisplaySelectorExt, DisplaySnapshotExt};
-use crate::engine::{ActivationInputs, EngineFacade, LoadJournal, displays_awaiting_first_frame};
+use crate::engine::{
+    ActivationInputs, EngineFacade, LiveOverlay, LoadJournal, displays_awaiting_first_frame,
+};
 use crate::paths::BridgePaths;
 use crate::project::ProjectModel;
 
@@ -59,9 +61,7 @@ struct ReconcileWork<E> {
     journal: LoadJournal,
     paused: bool,
     unloaded: bool,
-    audio_suppressed: bool,
-    audio_gain: crate::engine::AudioGain,
-    frame_rate_cap: Option<u32>,
+    overlay: LiveOverlay,
     quality_in_force: crate::config::QualityInForce,
     reduced_scale_displays: std::sync::Arc<std::sync::Mutex<BTreeSet<u32>>>,
     force_shader_refresh: bool,
@@ -82,9 +82,9 @@ impl<E: EngineFacade> ReconcileWork<E> {
             paths: &self.paths,
             force_shader_refresh: self.force_shader_refresh,
             project_models: &self.models,
-            frame_rate_cap: self.frame_rate_cap,
-            audio_suppressed: self.audio_suppressed,
-            audio_gain: self.audio_gain,
+            frame_rate_cap: self.overlay.fps_cap,
+            audio_suppressed: self.overlay.audio_suppressed,
+            audio_gain: self.overlay.audio_gain,
             held: &self.held,
         }
     }
@@ -104,17 +104,7 @@ impl<E: EngineFacade> ReconcileWork<E> {
         };
         let (scenes, owners): (Vec<_>, Vec<_>) = owned
             .into_iter()
-            .map(|(scene, owner)| {
-                (
-                    super::live_scene(
-                        scene,
-                        self.frame_rate_cap,
-                        self.audio_suppressed,
-                        self.audio_gain,
-                    ),
-                    owner,
-                )
-            })
+            .map(|(scene, owner)| (self.overlay.scene(scene), owner))
             .unzip();
         let awaiting = displays_awaiting_first_frame(&displays, &self.engine.scene_windows(), &scenes);
         let openings = owners
@@ -190,10 +180,6 @@ impl<E: EngineFacade> ReconcileWork<E> {
         ticket.succeed();
         Ok(scenes)
     }
-}
-
-fn engine_error(error: EngineError) -> BridgeError {
-    BridgeError::engine(error.to_string())
 }
 
 fn copy_error(error: &BridgeError) -> BridgeError {
@@ -411,9 +397,7 @@ impl<E: EngineFacade + Clone> BridgeActor<E> {
             journal: self.operation_journal().clone(),
             paused: self.playback_paused(),
             unloaded: self.operation_unloaded(),
-            audio_suppressed: self.operation_audio_suppressed(),
-            audio_gain: self.operation_audio_gain(),
-            frame_rate_cap: self.active_target_fps_cap(),
+            overlay: self.operation_overlay(),
             quality_in_force: self.state.quality_in_force(),
             reduced_scale_displays: self.reduced_scale_displays.clone(),
             force_shader_refresh,
@@ -486,13 +470,6 @@ impl<E: EngineFacade + Clone> BridgeActor<E> {
         } else {
             self.reconcile_configured_operation().await
         }
-    }
-
-    fn save_operation_app(&self, candidate: &AppConfig) -> Result<(), BridgeError> {
-        if let Some(store) = self.operation_store() {
-            store.save_app_config(candidate)?;
-        }
-        Ok(())
     }
 
     fn save_operation_apply(&self, candidate: &PreparedApply) -> Result<(), BridgeError> {
@@ -640,7 +617,7 @@ impl<E: EngineFacade + Clone> Message<DisplayFinished> for BridgeActor<E> {
         }
         self.refresh_mouse_polling_policy();
         self.align_live_pause_with_policy().await;
-        self.save_operation_app(&msg.candidate)?;
+        self.save_app_config(&msg.candidate)?;
         *self.operation_app_slot() = msg.candidate;
         *self.operation_rows_slot() = msg.rows;
         let audio_result = self.publish_operation_scenes(&msg.scenes).await;
@@ -817,7 +794,7 @@ impl<E: EngineFacade + Clone> BridgeActor<E> {
                         block.selector == SerializedSelector::LiveDisplayId { display_id }
                     }) {
                         row.enabled = block.enabled;
-                        row.mode = if block.mode.eq_ignore_ascii_case("mirror") {
+                        row.mode = if block.is_mirror() {
                             BridgeDisplayMode::Mirror
                         } else {
                             BridgeDisplayMode::Standalone
@@ -1062,7 +1039,7 @@ impl<E: EngineFacade + Clone> BridgeActor<E> {
         let (candidate, selector, displays, live_fps) =
             self.prepare_mirror_control(&id, control)?;
         let handle = self.mirror_display_handle(&selector, &displays);
-        self.save_operation_app(&candidate)?;
+        self.save_app_config(&candidate)?;
         *self.operation_app_slot() = candidate;
         self.refresh_mouse_polling_policy();
         if let Some(handle) = handle {
@@ -1077,14 +1054,14 @@ impl<E: EngineFacade + Clone> BridgeActor<E> {
                 // The saved volume is `volume`; what plays is its share under the gain in force.
                 MirrorControl::Volume(volume) => self.operation_engine().set_audio_volume(
                     handle,
-                    self.operation_audio_gain().applied_to_volume(
+                    self.operation_overlay().volume(
                         wallpaper_core::media::audio::AudioVolume::try_from(volume)
                             .map_err(|error| BridgeError::invalid_input(error.to_string()))?,
                     ),
                 ),
                 MirrorControl::Muted(muted) => self
                     .operation_engine()
-                    .set_audio_muted(handle, muted || self.operation_audio_suppressed()),
+                    .set_audio_muted(handle, self.operation_overlay().muted(muted)),
             };
             setter.await.map_err(engine_error)?;
         }
@@ -1436,7 +1413,7 @@ impl<E: EngineFacade + Clone> BridgeActor<E> {
             .iter()
             .find(|block| block.selector == selector)
             .ok_or_else(|| BridgeError::invalid_input("unknown mirror display"))?;
-        if !block.enabled || !block.mode.eq_ignore_ascii_case("mirror") {
+        if !block.enabled || !block.is_mirror() {
             return Err(BridgeError::invalid_input(
                 "display is not configured for mirror mode",
             ));
