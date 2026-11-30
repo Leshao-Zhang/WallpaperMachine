@@ -954,8 +954,37 @@ or depend on a second physical monitor.
   publishes the fields it uses; a project's checks run in order and its first defect is the
   error, staging reports the first defect it reaches (the project's checks, its copy, the
   managed files' list, then the properties), and a copy that fails leaves no pending tree.
-  Only this suite uses `LockScreenServiceFixture`, a copy of the service suite's setup;
-  `LockScreenWallpaperServiceTests` keeps its own.
+  It shares `LockScreenServiceFixture`, a copy of the service suite's setup, with
+  `LockScreenRecoveryTests`; `LockScreenWallpaperServiceTests` keeps its own.
+- `LockScreenRecoveryTests` — how the service carries a committed lock screen through
+  failures, through whole updates on `LockScreenServiceRig`: the durable steps each kind of
+  update takes, in order (an activation, a steady tick, the lock screen switched off beside the
+  screen saver or alone, a lock screen without a first frame demoted to the screen saver, a
+  shutdown, and the two failures an update retries at once: a desktop without an original and
+  another copy of the extension), each configuration persisted before its activation request and
+  announced once both name its revision; a failure keeps the committed selection only when a
+  later attempt can get past it (a store race, or a renderer that never answers an update that
+  changed only the wallpaper) and no committed mode is switched off; a Retry click or a
+  successful attempt starts the back-off over; a first frame is taken only from an
+  acknowledgement of the revision, display and content just published, and the wait for it keeps
+  its end through a refresh and a relinquish; a renderer replaced by a live process leaves every
+  release marker in place, and taking a host release removes only the markers of processes that
+  are gone.
+- `LockScreenTransientRetryTests`, `LockScreenRendererWatchTests` and
+  `LockScreenReadinessReaderTests` — the types recovery goes through: a steady update retries a
+  transient failure or a renderer that never answered, an activation only a transient failure
+  once the selection recovered, with a mode published and no committed mode switched off, and no
+  update once the back-off is spent or when it switches a published mode off; each failure lets
+  the back-off's ticks pass before the monitor tries again, a click runs at once, and another
+  target starts the back-off over; a renderer exit is a replacement when another live process
+  acknowledged every display, and then takes no release marker, a release while fewer than ten
+  came within the window, and otherwise a loss, the fourth within the window a failure, with
+  exits a window old no longer counted; the watch follows only the processes that acknowledged
+  and retires them before a new publication; an acknowledgement counts only for the revision,
+  display and content it names, from the content's own file or the older one; the extension's
+  failure comes before a display's error, a retiring process's error does not count, first frames
+  count once every display has acknowledged, and a wait past its end says whether another copy of
+  the extension is running.
 - `LockScreenRevisionStoreTests`, `LockScreenProjectTests` and `LockScreenUserAssetsTests` — the
   types staging goes through: a revision is filled only when it is missing, and a fill that fails
   leaves nothing behind; a folder's revision follows the folder's layout and stays the one staged
