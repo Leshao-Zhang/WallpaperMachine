@@ -21,9 +21,11 @@ final class StatusPanelControllerTests: PanelTestCase {
     @ObservationIgnored var reads = 0
     @ObservationIgnored var performed: [Command] = []
     @ObservationIgnored var volumes: [String: StatusPanelModel.Volume] = [:]
-    @ObservationIgnored var nextVolumeReadGate: AsyncGate?
-    @ObservationIgnored var volumeReadGates: [String: AsyncGate] = [:]
-    @ObservationIgnored var volumeReads: [String] = []
+    /// How each wallpaper is drawn, by wallpaper and then display id; read with its volume.
+    @ObservationIgnored var scaling: [String: [String: StatusPanelModel.Scaling]] = [:]
+    @ObservationIgnored var nextOptionsReadGate: AsyncGate?
+    @ObservationIgnored var optionsReadGates: [String: AsyncGate] = [:]
+    @ObservationIgnored var optionsReads: [String] = []
     @ObservationIgnored var failure: Error?
     @ObservationIgnored var log: [String] = []
     @ObservationIgnored var energy: MenuBarEnergyMeter?
@@ -39,19 +41,26 @@ final class StatusPanelControllerTests: PanelTestCase {
       performed.append(command)
       log.append("perform")
       if let failure { throw failure }
-      if case .setVolume(let id, let fraction) = command { volumes[id]?.volume = fraction }
+      switch command {
+      case .setVolume(let id, let fraction): volumes[id]?.volume = fraction
+      case .setScalingMode(let id, let display, let mode): scaling[id]?[display]?.mode = mode
+      case .setScalingFactor(let id, let display, let factor): scaling[id]?[display]?.factor = factor
+      default: break
+      }
     }
 
-    func statusPanelVolume(of wallpaperID: String) async throws -> StatusPanelModel.Volume {
-      volumeReads.append(wallpaperID)
+    func statusPanelOptions(of wallpaperID: String) async throws -> StatusPanelModel.Options {
+      optionsReads.append(wallpaperID)
       guard let volume = volumes[wallpaperID] else { throw CancellationError() }
-      if let gate = volumeReadGates.removeValue(forKey: wallpaperID) {
+      // Sampled before any wait, so a read that waits returns what was saved when it started.
+      let options = StatusPanelModel.Options(volume: volume, scaling: scaling[wallpaperID] ?? [:])
+      if let gate = optionsReadGates.removeValue(forKey: wallpaperID) {
         await gate.wait()
-      } else if let gate = nextVolumeReadGate {
-        nextVolumeReadGate = nil
+      } else if let gate = nextOptionsReadGate {
+        nextOptionsReadGate = nil
         await gate.wait()
       }
-      return volume
+      return options
     }
 
     var statusPanelEnergy: MenuBarEnergyMeter? { energy }
@@ -372,7 +381,7 @@ final class StatusPanelControllerTests: PanelTestCase {
     source.input = input(displays: [display("primary", shows: "w1")], revision: 2)
     try await waitUntil("the new snapshot's volume is shown") { controller.volume?.volume == 0.7 }
     XCTAssertEqual(controller.volume?.muted, true)
-    XCTAssertEqual(source.volumeReads, ["w1", "w1"], "Read once per snapshot, not on every refresh")
+    XCTAssertEqual(source.optionsReads, ["w1", "w1"], "Read once per snapshot, not on every refresh")
   }
 
   func testOtherDisplaysPrefetchVolumeAfterTheSelectedDisplayAndShareSameWallpaper() async throws {
@@ -388,18 +397,18 @@ final class StatusPanelControllerTests: PanelTestCase {
     source.volumes["w3"] = .init(wallpaperID: "w3", volume: 0.5, muted: false)
     let gateW1 = AsyncGate()
     defer { gateW1.open() }
-    source.volumeReadGates["w1"] = gateW1
+    source.optionsReadGates["w1"] = gateW1
 
     let controller = makeController(source)
     controller.start()
     try await waitUntil("selected display starts reading first") { gateW1.waitingCount == 1 }
     for _ in 0..<5 { await Task.yield() }
-    XCTAssertEqual(source.volumeReads, ["w1"], "Other displays wait until the selected display finishes")
+    XCTAssertEqual(source.optionsReads, ["w1"], "Other displays wait until the selected display finishes")
 
     gateW1.open()
     await controller.settled()
     XCTAssertEqual(
-      source.volumeReads, ["w1", "w2", "w3"],
+      source.optionsReads, ["w1", "w2", "w3"],
       "Other displays prefetch once per distinct wallpaper, sharing reads for identical wallpapers")
 
     // Switching to Display 2 for the first time shows its saved volume immediately without re-reading.
@@ -410,7 +419,7 @@ final class StatusPanelControllerTests: PanelTestCase {
     controller.chooseDisplay("4")
     XCTAssertEqual(controller.volume, source.volumes["w3"])
     await controller.settled()
-    XCTAssertEqual(source.volumeReads, ["w1", "w2", "w3"], "Switching within a snapshot reuses prefetched volumes")
+    XCTAssertEqual(source.optionsReads, ["w1", "w2", "w3"], "Switching within a snapshot reuses prefetched volumes")
 
     // On a new snapshot, the cached volume stays visible until the refreshed read lands.
     let previous = source.volumes["w2"]
@@ -435,17 +444,17 @@ final class StatusPanelControllerTests: PanelTestCase {
     source.volumes["w2"] = .init(wallpaperID: "w2", volume: 0.75, muted: false)
     let gateW2 = AsyncGate()
     defer { gateW2.open() }
-    source.volumeReadGates["w2"] = gateW2
+    source.optionsReadGates["w2"] = gateW2
 
     let controller = makeController(source)
     controller.start()
     try await waitUntil("prefetch for display 2 is in flight") { gateW2.waitingCount == 1 }
-    XCTAssertEqual(source.volumeReads, ["w1", "w2"])
+    XCTAssertEqual(source.optionsReads, ["w1", "w2"])
 
     controller.chooseDisplay("2")
     XCTAssertNil(controller.volume)
     for _ in 0..<5 { await Task.yield() }
-    XCTAssertEqual(source.volumeReads, ["w1", "w2"], "Switching reuses the in-flight prefetch without duplicating it")
+    XCTAssertEqual(source.optionsReads, ["w1", "w2"], "Switching reuses the in-flight prefetch without duplicating it")
 
     gateW2.open()
     await controller.settled()
@@ -458,7 +467,7 @@ final class StatusPanelControllerTests: PanelTestCase {
     source.volumes["w2"] = .init(wallpaperID: "w2", volume: 0.9, muted: false)
     let gateW1 = AsyncGate()
     defer { gateW1.open() }
-    source.volumeReadGates["w1"] = gateW1
+    source.optionsReadGates["w1"] = gateW1
 
     let controller = makeController(source)
     controller.start()
@@ -468,7 +477,7 @@ final class StatusPanelControllerTests: PanelTestCase {
     try await waitUntil("display 2 volume arrives while display 1 is still waiting") {
       controller.volume == source.volumes["w2"]
     }
-    XCTAssertEqual(source.volumeReads, ["w1", "w2"])
+    XCTAssertEqual(source.optionsReads, ["w1", "w2"])
     gateW1.open()
     await controller.settled()
   }
@@ -479,7 +488,7 @@ final class StatusPanelControllerTests: PanelTestCase {
     source.volumes["w2"] = .init(wallpaperID: "w2", volume: 0.8, muted: false)
     let gateW1 = AsyncGate()
     defer { gateW1.open() }
-    source.volumeReadGates["w1"] = gateW1
+    source.optionsReadGates["w1"] = gateW1
 
     let controller = makeController(source)
     controller.start()
@@ -488,7 +497,7 @@ final class StatusPanelControllerTests: PanelTestCase {
     controller.stop()
     gateW1.open()
     for _ in 0..<20 { await Task.yield() }
-    XCTAssertEqual(source.volumeReads, ["w1"], "Closing the panel prevents queued prefetches from starting")
+    XCTAssertEqual(source.optionsReads, ["w1"], "Closing the panel prevents queued prefetches from starting")
   }
 
   func testVolumeSaveHandsTheSliderBackAtTheReleasedValue() async throws {
@@ -500,10 +509,10 @@ final class StatusPanelControllerTests: PanelTestCase {
 
     let staleRead = AsyncGate()
     defer { staleRead.open() }
-    source.nextVolumeReadGate = staleRead
+    source.nextOptionsReadGate = staleRead
     source.input = input(revision: 2)
     try await waitUntil("the revision 2 volume read is waiting") { staleRead.waitingCount == 1 }
-    let staleTask = try XCTUnwrap(controller.volumeReadTask)
+    let staleTask = try XCTUnwrap(controller.optionsReadTask)
 
     // The new mute flag distinguishes the post-save read from the immediate slider update.
     source.volumes["w1"]?.muted = true
@@ -521,6 +530,71 @@ final class StatusPanelControllerTests: PanelTestCase {
     let controller = makeController(source)
     controller.start()
     XCTAssertTrue(controller.panel.wallpapersMuted)
+  }
+
+  // MARK: Scaling
+
+  /// The same wallpaper on two displays: the panel shows and changes how it is drawn on the chosen
+  /// one only, read with its sound, and shows a saved change before the next read lands.
+  func testScalingFollowsTheChosenDisplayAndChangesOnlyThatDisplay() async throws {
+    let source = Source(input(displays: [display("primary", shows: "w1"), display("2", shows: "w1")]))
+    source.volumes["w1"] = .init(wallpaperID: "w1", volume: 0.5, muted: false)
+    source.scaling["w1"] = ["primary": .init(mode: .fill, factor: 1), "2": .init(mode: .match, factor: 0.5)]
+    let controller = makeController(source)
+    controller.start()
+    await controller.settled()
+    XCTAssertEqual(controller.scaling, .init(mode: .fill, factor: 1))
+
+    controller.chooseDisplay("2")
+    XCTAssertEqual(controller.scaling, .init(mode: .match, factor: 0.5), "the other display's scaling, from the same read")
+    XCTAssertEqual(source.optionsReads, ["w1"])
+
+    try await controller.setScalingMode(.fillBlurred, for: "w1", on: "2")
+    XCTAssertEqual(controller.scaling?.mode, .fillBlurred, "shown at once, before the next read")
+    try await controller.setScalingFactor(0.8, for: "w1", on: "2")
+    XCTAssertEqual(controller.scaling, .init(mode: .fillBlurred, factor: 0.8))
+    XCTAssertEqual(source.performed, [
+      .setScalingMode(wallpaper: "w1", display: "2", mode: .fillBlurred),
+      .setScalingFactor(wallpaper: "w1", display: "2", factor: 0.8),
+    ])
+
+    await controller.settled()
+    XCTAssertEqual(controller.scaling, .init(mode: .fillBlurred, factor: 0.8), "the read after the save agrees")
+    controller.chooseDisplay("primary")
+    XCTAssertEqual(controller.scaling, .init(mode: .fill, factor: 1), "the other display keeps its own")
+  }
+
+  func testAScaleFactorNoControlOffersIsRefusedBeforeItIsSent() async throws {
+    let source = Source(input())
+    let controller = makeController(source)
+    controller.start()
+
+    for factor in [0, -1, Double.nan, .infinity] {
+      do {
+        try await controller.setScalingFactor(factor, for: "w1", on: "primary")
+        XCTFail("\(factor) is not a scale factor")
+      } catch {}
+    }
+    XCTAssertEqual(source.performed, [])
+  }
+
+  func testARefusedScalingChangeLeavesTheSavedScalingOnShow() async throws {
+    let source = Source(input())
+    source.volumes["w1"] = .init(wallpaperID: "w1", volume: 0.5, muted: false)
+    source.scaling["w1"] = ["primary": .init(mode: .fill, factor: 1)]
+    let controller = makeController(source)
+    controller.start()
+    await controller.settled()
+
+    source.failure = WallpaperActionError(message: "This display now shows another wallpaper.")
+    await controller.launch(controller.key("scalingMode")) {
+      try await controller.setScalingMode(.match, for: "w1", on: "primary")
+    }.value
+    await controller.launch(controller.key("scalingFactor")) {
+      try await controller.setScalingFactor(0.5, for: "w1", on: "primary")
+    }.value
+    XCTAssertEqual(controller.scaling, .init(mode: .fill, factor: 1))
+    XCTAssertEqual(controller.failure, "This display now shows another wallpaper.", "the refusal shows under the panel")
   }
 
   // MARK: The quick switcher
@@ -787,6 +861,59 @@ final class StatusPanelControllerTests: PanelTestCase {
       // An edit of the wallpaper the inspector shows still shows there.
       try await store.setVolumeAsync(wallpaperId: "open", volume: 0.6, keepingOpenOptions: true)
       XCTAssertEqual(try XCTUnwrap(panel.controller.inspectorOptions(for: "open")).volume, Double(Float(0.6)))
+    } catch {
+      await panel.shutdown()
+      throw error
+    }
+    await panel.shutdown()
+  }
+
+  /// The menu bar panel's scaling path, as the app runs it for the wallpaper another display shows:
+  /// the mode is saved, the factor edited and then applied, and the inspector keeps its own options
+  /// and the drag on them through all three.
+  func testTheScalingOfAnotherWallpaperLeavesTheInspectorOnItsOwn() async throws {
+    let bridge = DisplaySettingsBridge(noPointer: .init())
+    bridge.displays = [OrganizationFixtures.display("primary"), OrganizationFixtures.display("secondary")]
+    bridge.monitorRows = [
+      OrganizationFixtures.monitor("primary", wallpaper: "open"),
+      OrganizationFixtures.monitor("secondary", wallpaper: "shown"),
+    ]
+    bridge.wallpapers = ["open", "shown"].map { OrganizationFixtures.wallpaper($0) }
+    for id in ["open", "shown"] {
+      bridge.options[id] = BridgeSnapshotFixtures.options(
+        wallpaperId: id, title: id, kind: .webpage,
+        displayConfigurations: ["primary", "secondary"].map {
+          BridgeDisplayConfigRow(
+            displayId: $0, title: $0, enabled: true, scalingMode: .fill, scalingFactor: 1, framing: .centered,
+            targetFps: 30, maxFps: 60, muted: false, volume: 1, dirty: false, canRestoreDefaults: false)
+        })
+    }
+    let store = BridgeStore(bridge: bridge)
+    let panel = try PanelFixture(store: store, bridge: bridge, displayTitles: .renderer)
+    do {
+      for id in ["open", "shown"] { try OrganizationFixtures.installWebProject(id, in: panel.library) }
+      try await store.refreshAllAsync()
+      store.wallpaperOptionsSnapshot = bridge.options["open"]
+      let drag = WallpaperEditorState.FieldKey(wallpaperID: "open", fieldID: "speed")
+      store.editorState.setPropertyPreview(.number(value: 2), key: drag)
+
+      try await store.setScalingModeAsync(
+        wallpaperId: "shown", displayId: "secondary", mode: .fillBlurred, keepingOpenOptions: true)
+      try await store.editScalingFactorAsync(
+        wallpaperId: "shown", displayId: "secondary", factor: 0.8, keepingOpenOptions: true)
+      try await store.applyWallpaperOptionsAsync(wallpaperId: "shown", keepingOpenOptions: true)
+
+      XCTAssertEqual(bridge.calls, [
+        "setScalingMode shown secondary fillBlurred", "editScalingFactor shown secondary 0.8",
+        "applyWallpaperOptions shown false",
+      ])
+      XCTAssertEqual(store.wallpaperOptionsSnapshot?.wallpaperId, "open", "the inspector's options stay open")
+      XCTAssertNotNil(panel.controller.inspectorOptions(for: "open"), "The inspector does not fall back to loading")
+      XCTAssertEqual(store.editorState.propertyPreviews(wallpaperID: "open").map(\.propertyId), ["speed"],
+                     "A drag on the inspector's wallpaper goes on")
+      let saved = try XCTUnwrap(bridge.options["shown"]?.displayConfigurations.first { $0.displayId == "secondary" })
+      XCTAssertEqual(saved.scalingMode, .fillBlurred)
+      XCTAssertEqual(saved.scalingFactor, 0.8)
     } catch {
       await panel.shutdown()
       throw error

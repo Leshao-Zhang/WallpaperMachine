@@ -409,6 +409,15 @@ reuse, or visual behavior, which is why these items are manual.
 - [ ] Scale percentage in **Settings › Displays**: the slider under **Scale factor** shows the
       same value. Releasing it at 60%, or an arrow key, which moves it one percent, resizes the
       wallpaper at once with nothing left to apply, and the inspector's card follows.
+- [ ] Scaling in the menu bar panel, with a scene or a video on a display: the row under the
+      sound names the display's scaling mode and its percentage. The glyph's menu ticks that mode;
+      choosing **Fit with blurred backdrop** or **Fill** changes the display at once, and the
+      inspector's card follows. Releasing the slider at 70%, or an arrow key, resizes the
+      wallpaper at once with nothing left to apply. With a factor of 1.5 typed in the inspector,
+      the panel reads 150% with the thumb at the top, and clicking the thumb leaves 1.5. With the
+      same wallpaper on two displays, a change for one leaves the other alone; with the control
+      panel's inspector open on another wallpaper, it stays on that wallpaper. A web wallpaper
+      has no scaling row.
 - [ ] The Position sliders by keyboard and screen reader: arrow keys on a focused slider move
       it a step at a time and keep the focus, VoiceOver reads each slider's name and
       percentage and **Center**, and at the narrowest panel width the sliders, the **Center**

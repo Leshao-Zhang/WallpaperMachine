@@ -78,8 +78,19 @@ struct StatusPanelView: View {
       } else {
         StatusPanelNowPlaying()
         StatusPanelTransport()
-        if panel.wallpaper != nil || panel.wallpapersMuted || panel.canTogglePlayback {
-          StatusPanelSound()
+        let showsSound = panel.wallpaper != nil || panel.wallpapersMuted || panel.canTogglePlayback
+        let scaled = panel.offersScaling ? panel.wallpaper.map(\.id) : nil
+        if showsSound || scaled != nil {
+          // The wallpaper's own settings on this display, as one group.
+          VStack(alignment: .leading, spacing: 8) {
+            if showsSound { StatusPanelSound() }
+            if let scaled, let display = panel.displayID {
+              // A new identity for each wallpaper and display, so a choice still on its way for one
+              // never shows on another.
+              StatusPanelScaling(wallpaperID: scaled, displayID: display)
+                .id("\(scaled)\u{1F}\(display)")
+            }
+          }
         }
         StatusPanelSwitcher()
         if !panel.recent.isEmpty { StatusPanelRecent() }
@@ -499,6 +510,140 @@ private struct StatusPanelSound: View {
     controller.launch(PanelActionCoordinator.key("statusPanel.volume", id: wallpaperID), policy: .latestWins) {
       try await controller.setVolume(fraction, for: wallpaperID)
     }
+  }
+}
+
+/// How the shown wallpaper is drawn on the chosen display, in one row shaped like the sound's: a
+/// glyph that opens the inspector's **Scaling mode** menu, saved at once, and the **Scale
+/// percentage** slider under the mode's name, applied when the thumb is released or moved by a key,
+/// as Settings › Displays applies it. A factor above 1 holds the thumb at 100% and the readout says
+/// the factor's own percentage (`ScaleSlider.readout`); letting the thumb go there changes nothing.
+///
+/// Both controls show the value last asked for until its save has finished (`RequestedValue`), so a
+/// quick second choice is compared with the first instead of the saved value and is never dropped.
+/// Until the wallpaper's options have been read, the row keeps its place without a value.
+private struct StatusPanelScaling: View {
+  let wallpaperID: String
+  let displayID: String
+
+  @Environment(StatusPanelController.self) private var controller
+  @Environment(\.panelTheme) private var theme
+  @State private var mode = RequestedValue<BridgeScalingMode>()
+  @State private var factor = RequestedValue<Double>()
+
+  var body: some View {
+    let scaling = controller.scaling
+    let shownMode = scaling.map { mode.shown(saved: $0.mode) }
+    let caption = shownMode.map(InspectorWording.scalingModeName) ?? L("Scaling mode")
+    HStack(alignment: .bottom, spacing: 8) {
+      modeMenu(shownMode)
+        .frame(width: 32)
+      if let scaling {
+        let shownFactor = factor.shown(saved: scaling.factor)
+        DraggableSlider(
+          value: ScaleSlider.percent(for: shownFactor), range: ScaleSlider.range, step: 1,
+          format: { InspectorWording.percent(ScaleSlider.readout(thumb: $0, current: shownFactor)) },
+          accessibilityLabel: L("Scale percentage"), onRelease: slide, onStep: slide
+        ) { output in
+          header(caption, output: output)
+        }
+        .help(L("Shrinks the wallpaper to a percentage of its size after scaling. It sets Scale factor: 80% is a factor of 0.8."))
+      } else {
+        // Keep the caption and the row's height while the first read is on its way, without
+        // showing the thumb at a value nobody chose.
+        VStack(alignment: .leading, spacing: 4) {
+          header(caption, output: "")
+          PanelSlider(
+            value: ScaleSlider.range.upperBound, range: ScaleSlider.range, step: 1,
+            accessibilityLabel: L("Scale percentage"), accessibilityValue: "", events: PanelSliderEvents()
+          )
+          .opacity(0)
+          .accessibilityHidden(true)
+          .disabled(true)
+        }
+      }
+    }
+    .help(L("How this wallpaper is scaled on this display, applied at once. The Control Panel also sets an exact scale factor and position."))
+  }
+
+  /// The glyph, as quiet as the mute button beside the volume, with every mode and a check by the
+  /// one on show.
+  private func modeMenu(_ shown: BridgeScalingMode?) -> some View {
+    Menu {
+      Picker(selection: Binding(get: { shown ?? .fill }, set: choose)) {
+        ForEach(StatusPanelModel.scalingModes, id: \.self) { mode in
+          Text(verbatim: InspectorWording.scalingModeName(mode)).tag(mode)
+        }
+      } label: {
+        Text("Scaling mode")
+      }
+      .pickerStyle(.inline)
+    } label: {
+      Image(systemName: "aspectratio")
+        .font(.panel(.label))
+        .fontWeight(.semibold)
+    }
+    .menuStyle(.button)
+    .menuIndicator(.hidden)
+    .buttonStyle(NowPlayingControlStyle())
+    .disabled(shown == nil)
+    .help(L("Scaling mode"))
+    .accessibilityLabel(Text("Scaling mode"))
+    .accessibilityValue(Text(verbatim: shown.map(InspectorWording.scalingModeName) ?? ""))
+    .accessibilityIdentifier("status-panel-scaling-mode")
+  }
+
+  /// The mode's name over the slider, as Volume names the volume slider, and the readout.
+  private func header(_ caption: String, output: String) -> some View {
+    HStack(spacing: 8) {
+      Text(verbatim: caption)
+        .font(.panel(.callout))
+        .foregroundStyle(theme.surface.text.color)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Text(verbatim: output)
+        .font(.panel(.footnote).monospacedDigit())
+        .foregroundStyle(theme.surface.onGlass.color)
+        .accessibilityHidden(true)
+    }
+  }
+
+  private func choose(_ chosen: BridgeScalingMode) {
+    guard let saved = controller.scaling?.mode, chosen != mode.shown(saved: saved) else { return }
+    mode.ask(chosen)
+    let (wallpaperID, displayID) = (wallpaperID, displayID)
+    let task = controller.launch(
+      PanelActionCoordinator.key("statusPanel.scalingMode", id: wallpaperID, displayID: displayID),
+      policy: .latestWins
+    ) {
+      try await controller.setScalingMode(chosen, for: wallpaperID, on: displayID)
+    }
+    // Saved or refused: the menu shows the saved mode again once nothing newer waits.
+    Task { @MainActor in
+      await task.value
+      mode.answered(chosen)
+    }
+  }
+
+  /// The thumb settled on `percent`, by a release or a key step.
+  private func slide(_ percent: Double) -> Task<Void, Never>? {
+    guard let saved = controller.scaling?.factor,
+      let chosen = ScaleSlider.factor(for: percent, current: factor.shown(saved: saved))
+    else { return nil }
+    factor.ask(chosen)
+    let (wallpaperID, displayID) = (wallpaperID, displayID)
+    let task = controller.launch(
+      PanelActionCoordinator.key("statusPanel.scalingFactor", id: wallpaperID, displayID: displayID),
+      policy: .latestWins
+    ) {
+      try await controller.setScalingFactor(chosen, for: wallpaperID, on: displayID)
+    }
+    Task { @MainActor in
+      await task.value
+      factor.answered(chosen)
+    }
+    return task
   }
 }
 

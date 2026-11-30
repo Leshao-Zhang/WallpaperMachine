@@ -92,6 +92,11 @@ enum StatusPanelModel {
         case setVolume(wallpaper: String, volume: Double)
         /// The wallpaper's own saved mute, as the inspector's Mute this wallpaper sets it.
         case setMuted(wallpaper: String, muted: Bool)
+        /// How `wallpaper` is scaled on `display`, saved at once as the inspector's Scaling mode is.
+        case setScalingMode(wallpaper: String, display: String, mode: BridgeScalingMode)
+        /// `wallpaper`'s scale factor on `display`, greater than zero, applied at once as the Scale
+        /// percentage slider of Settings › Displays applies it.
+        case setScalingFactor(wallpaper: String, display: String, factor: Double)
         /// Opens the control panel on Installed with `display` as its target and `wallpaper`
         /// selected in the inspector.
         case openWallpaperInInspector(wallpaper: String, display: String)
@@ -105,6 +110,19 @@ enum StatusPanelModel {
         var wallpaperID: String
         var volume: Double
         var muted: Bool
+    }
+
+    /// How a wallpaper is drawn on one display: its scaling mode and scale factor.
+    struct Scaling: Equatable, Sendable {
+        var mode: BridgeScalingMode
+        var factor: Double
+    }
+
+    /// What the panel reads of an installed wallpaper's options, in one read: its own sound, and how
+    /// it is drawn on each display, by display id.
+    struct Options: Equatable, Sendable {
+        var volume: Volume
+        var scaling: [String: Scaling] = [:]
     }
 
     /// Where the quick switcher drew its batch from.
@@ -180,10 +198,17 @@ enum StatusPanelModel {
         var update: AppUpdateNotice? = nil
 
         var showsDisplayPicker: Bool { displays.count > 1 }
+        /// The Scaling mode menu and the Scale percentage slider are offered where they size a
+        /// picture: a scene or a video, as the inspector offers the slider. A web page always fills
+        /// its window.
+        var offersScaling: Bool { wallpaper.map { $0.kind == .scene || $0.kind == .video } ?? false }
         /// Three or more displays switch from the equal-width segmented control to a compact menu
         /// so display names stay readable.
         var usesCompactDisplayPicker: Bool { displays.count >= StatusPanelModel.compactDisplayPickerThreshold }
     }
+
+    /// The scaling modes the panel offers, in the inspector's order.
+    static let scalingModes: [BridgeScalingMode] = [.none, .stretch, .match, .matchBlurred, .fill, .fillBlurred]
 
     static let stripSize = 8
     static let recentLimit = 4

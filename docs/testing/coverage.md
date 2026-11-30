@@ -1655,16 +1655,21 @@ never to `.shared`.
 - Menu bar panel: `StatusPanelControllerTests` (over a fixture `StatusPanelSource`: the buttons
   send the menu's own commands for the chosen display, the heart and the sound act on the shown
   wallpaper, an empty display refuses them, window actions close the panel before they act, a
-  failure shows until an action succeeds; nothing is read before `start()` or after `stop()`, the
-  volume is read once per snapshot, the batch stays while open and the next opening avoids it, the
+  failure shows until an action succeeds; the scaling mode and factor follow the chosen display,
+  change only that display when another shows the same wallpaper, show at once after a save and
+  stay on a refusal, and a factor no control offers is never sent; nothing is read before
+  `start()` or after `stop()`, the volume is read once per snapshot, the batch stays while open and the next opening avoids it, the
   caption stays with the batch on show, only covers on show are stamped; the Settings choice of
   what a click opens is saved and reset, a favorite saved from the menu bar reaches an open
-  control panel, and a sound edit of another wallpaper leaves the inspector's options and drag in
-  place; the real `AppDelegate` quit route with no renderer closes the panel before termination
+  control panel, and a sound or scaling edit of another wallpaper (the mode saved, the factor
+  edited and applied) leaves the inspector's options and drag in place; the real `AppDelegate` quit route with no renderer closes the panel before termination
   and lets main-actor cleanup run inside an injected, bounded termination wait) and
   `StatusPanelRenderTests` (every control reachable by VoiceOver, the display picker
   only with two displays, an empty display's line not pointing at a switcher that is empty, the
-  width in every language and a height under 820 pt). The pure model
+  Scaling mode menu naming the display's mode and the Scale percentage slider reading a zoom's own
+  percentage at the top, two key steps taken at once both sent, the width in every language with
+  the longest scaling mode and a height under 820 pt). `InspectorInputTests` covers the slider's
+  readout rule (`ScaleSlider.readout`). The pure model
   is `StatusPanelModelTests` (Automation). Not covered: the real status item and popover (click
   routing, the closing click, the first click while the app is inactive, Escape and Tab, VoiceOver's
   Show Menu action), actual process termination, `AppDelegate+StatusPanel`'s answers over the live

@@ -25,6 +25,15 @@ and moves whatever falls past ten verbatim into a monthly file under
 [archive/](archive/); promote anything durable before it goes. Editing an
 entry's recorded result is not allowed.
 
+## 2026-11-30 — Menu bar panel scaling mode and Scale percentage (#280)
+
+The menu bar panel gains a scaling row for a scene or video on the chosen display: a Scaling mode menu (saved at once) and the Scale percentage slider (edited and applied at once, as Settings → Displays does), keeping an open inspector on its own wallpaper.
+
+- `python3 scripts/build.py --renderer-only` — OK; needed because build/ held a renderer older than the 83 commits fast-forwarded from origin/main (undefined owe_* symbols at link). Bindings regenerated with no diff.
+- `python3 scripts/test.py --only StatusPanelControllerTests --only StatusPanelRenderTests --only StatusPanelModelTests --only InspectorInputTests` — 78 passed. A first layout overflowed the 820 pt height budget (en 833, ja/ko/pt-BR 847); the row was compacted to the Volume row's shape.
+- `python3 scripts/test.py` — first run: 5624 passed, 1 failed, 70 skipped; the failure was EnergyUsageMonitorTests/testKernelCountersForThisProcessAdvanceWithGPUWork (1.94 mW < 10 mW), the asynchronous-attribution case coverage.md documents. Isolated case passed; gate rerun: 5625 passed, 0 failed, 70 skipped.
+- Not checked: the real popover on a desktop (menu look, the glyph's hover, VoiceOver on the live status item), and the scaling change on real displays; see the new manual smoke item. The app was not rebuilt.
+
 ## 2026-11-30 — Code health check (#284)
 
 On-demand CodeScene ratchet: `scripts/check_code_health.py`, its baseline and rule sets, and the `cs` row in `scripts/check_dev_tools.py`. Python and documentation only, checked on an Apple silicon Mac with `cs` 1.0.58.
@@ -94,10 +103,3 @@ Added WallpaperUsageStore (UsageStats.json), Installed library Most used sort, a
 - The linked-folder, import, storage and panel suites passed 182 focused tests; the final coordinator, move and panel run passed 53 after the last retry changes.
 - python3 scripts/test.py: all 37 Python test modules passed. The native suite passed 5,517 tests, failed none and skipped 70.
 - The storage tests simulate a volume change with temporary directories and injected volume identities. No physical drive move or desktop/UI run was performed; no Release app was rebuilt.
-
-## 2026-11-28 — Update handover and lock-screen poster recovery
-
-- Local focused run: `python3 scripts/test.py --only DesktopWallpaperTests --only LockScreenWallpaperTests --only QuitReasonTests --only QuitSupervisorTests --only QuitRequestAnswerTests --only PixivDeepBrowsingTests` — exit 0; 274 passed.
-- Local full run on `d2ccb327` (Apple silicon, macOS 27.0.1, Xcode 27.2): `python3 scripts/test.py` — exit 0; all 37 Python modules passed. XCTest reported 5,444 passed, 0 failed and 70 skipped out of 5,514 in 123 seconds, with one runtime warning. These are not hosted CI results.
-- Regression coverage includes archive replay with poster writing off, already-pruned records, same-size atomic journal replacement, damaged baselines, bounded poster writes and installer requests during an existing quit.
-- Not exercised: a real Sparkle install, live desktop/lock-screen handback, or the opt-in asset and network cases. No Release app was built.

@@ -171,7 +171,9 @@ A web page always fills its window, so a web wallpaper's card has the field but 
 whose playback can be adjusted. Like that page's other playback rows it does not wait: the
 factor is applied when the thumb is released or at each keyboard step, together with anything
 else of that wallpaper still waiting for **Apply changes**. An arrow key moves either slider
-one percent.
+one percent. The [menu bar panel](control-panel.md#menu-bar-panel) offers the slider and the
+**Scaling mode** menu for the display it shows, for a scene or a video, and applies them the
+same way; with no field beside it, its readout gives a factor above 1 as its own percentage.
 General, display and property disclosures keep their state while the same
 wallpaper stays selected; another wallpaper starts at the top with its sections at their
 defaults.

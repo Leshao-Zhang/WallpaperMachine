@@ -879,10 +879,12 @@ final class BridgeStore {
         apply(bundle)
     }
 
+    /// `keepingOpenOptions` as for `setVolumeAsync`.
     func setScalingModeAsync(
         wallpaperId: String,
         displayId: String,
-        mode: BridgeScalingMode
+        mode: BridgeScalingMode,
+        keepingOpenOptions: Bool = false
     ) async throws {
         beginWallpaperEdit(wallpaperId)
         defer { endWallpaperEdit(wallpaperId) }
@@ -891,7 +893,7 @@ final class BridgeStore {
             displayId: displayId,
             mode: mode
         )
-        apply(bundle)
+        apply(bundle, keepingOpenOptions: keepingOpenOptions)
     }
 
     /// Moves a wallpaper on one display: each axis is a fraction from 0 (left, top) to 1
@@ -937,11 +939,14 @@ final class BridgeStore {
         )
     }
 
-    func editScalingFactorAsync(wallpaperId: String, displayId: String, factor: Double) async throws {
+    /// `keepingOpenOptions` as for `setVolumeAsync`.
+    func editScalingFactorAsync(
+        wallpaperId: String, displayId: String, factor: Double, keepingOpenOptions: Bool = false
+    ) async throws {
         beginWallpaperEdit(wallpaperId)
         defer { endWallpaperEdit(wallpaperId) }
         let bundle = try await bridge.editScalingFactor(wallpaperId: wallpaperId, displayId: displayId, factor: factor)
-        apply(bundle)
+        apply(bundle, keepingOpenOptions: keepingOpenOptions)
     }
 
     func setTargetFpsAsync(wallpaperId: String, displayId: String, fps: UInt32) async throws {
@@ -1364,7 +1369,11 @@ final class BridgeStore {
         apply(bundle)
     }
 
-    func applyWallpaperOptionsAsync(wallpaperId: String, userInitiated: Bool = false) async throws {
+    /// `keepingOpenOptions` as for `setVolumeAsync`: the menu bar panel applies a scale factor of
+    /// the wallpaper a display shows while the inspector may show another one.
+    func applyWallpaperOptionsAsync(
+        wallpaperId: String, userInitiated: Bool = false, keepingOpenOptions: Bool = false
+    ) async throws {
         await waitForIdleActivation()
         try requireIdleWallpaperEdits(id: wallpaperId)
         guard !activationNeedsRefresh else {
@@ -1382,7 +1391,8 @@ final class BridgeStore {
         try await WallpaperPlaybackPreflight.check(wallpaperID: wallpaperId, videoFormat: videoFormatCheck)
         try await commitPendingWallpaperEditsAsync(id: wallpaperId)
         do {
-            try await applyValidatedWallpaperOptionsAsync(wallpaperId: wallpaperId, userInitiated: userInitiated)
+            try await applyValidatedWallpaperOptionsAsync(
+                wallpaperId: wallpaperId, userInitiated: userInitiated, keepingOpenOptions: keepingOpenOptions)
         } catch {
             // The engine restores its previous configuration when an apply fails,
             // so re-read it instead of leaving the UI stuck behind a manual refresh.
@@ -1444,10 +1454,12 @@ final class BridgeStore {
     /// `userInitiated` is what lets the apply open a wallpaper the load journal holds back after
     /// repeated crashes. A playlist, a rule or a schedule coming round to it must not: it would
     /// reopen the wallpaper that crashed the app, every time the rotation reaches it.
-    private func applyValidatedWallpaperOptionsAsync(wallpaperId: String, userInitiated: Bool) async throws {
+    private func applyValidatedWallpaperOptionsAsync(
+        wallpaperId: String, userInitiated: Bool, keepingOpenOptions: Bool = false
+    ) async throws {
         do {
             let bundle = try await bridge.applyWallpaperOptions(wallpaperId: wallpaperId, userInitiated: userInitiated)
-            apply(bundle)
+            apply(bundle, keepingOpenOptions: keepingOpenOptions)
             guard bundle.wallpaperOptions.wallpaperId == wallpaperId, !bundle.wallpaperOptions.dirty else {
                 throw WallpaperActionError(message: String(localized: "Applying was interrupted by another playback or display change. Your pending edits have been kept. Refresh and retry."))
             }

@@ -111,6 +111,23 @@ final class StatusPanelModelTests: XCTestCase {
         XCTAssertFalse(panel.isFavorite)
     }
 
+    /// Scaling sizes the picture of a scene or a video; a web page always fills its window, and an
+    /// empty display has nothing to scale.
+    func testScalingIsOfferedForAShownSceneOrVideoOnly() {
+        func offers(_ kind: LibraryRow.Kind?) -> Bool {
+            var shown = input(displays: [display("primary", shows: kind == nil ? nil : "a")], library: ["a"])
+            if let kind { shown.library[0].kind = kind }
+            return Model.make(shown, display: nil, strip: []).offersScaling
+        }
+        XCTAssertTrue(offers(.scene))
+        XCTAssertTrue(offers(.video))
+        XCTAssertFalse(offers(.web))
+        XCTAssertFalse(offers(.unknown))
+        XCTAssertFalse(offers(nil))
+        XCTAssertEqual(Model.scalingModes, [.none, .stretch, .match, .matchBlurred, .fill, .fillBlurred],
+                       "every mode, in the inspector's order")
+    }
+
     // MARK: The state line
 
     func testARuleThatHoldsWallpapersIsNamedUnlessTheUserPausedThem() {

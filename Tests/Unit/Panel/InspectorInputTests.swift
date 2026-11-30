@@ -46,6 +46,17 @@ final class InspectorInputTests: XCTestCase {
     }
   }
 
+  /// Without a Scale factor field beside it (the menu bar panel), the readout says the factor itself
+  /// while the thumb sits where the factor puts it, and the thumb's percentage once it moves.
+  func testTheScaleReadoutSaysTheFactorWhereTheThumbIsHeldAndTheThumbElsewhere() {
+    XCTAssertEqual(ScaleSlider.readout(thumb: 100, current: 1.34), 1.34, "a zoom is not passed off as 100%")
+    XCTAssertEqual(ScaleSlider.readout(thumb: 10, current: 0.05), 0.05, "nor a factor below the slider's end")
+    XCTAssertEqual(ScaleSlider.readout(thumb: 80, current: 0.8), 0.8)
+    XCTAssertEqual(ScaleSlider.readout(thumb: 99, current: 1.34), 0.99, "a drag reads where the thumb is")
+    XCTAssertEqual(ScaleSlider.readout(thumb: 79.6, current: 1), 0.8, "at the whole percentage it settles on")
+    XCTAssertEqual(ScaleSlider.readout(thumb: 100, current: .nan), 1)
+  }
+
   func testAFrameRateIsAWholeNumberHeldToTheDisplaysRangeAndAnEmptyFieldIsNothing() {
     XCTAssertEqual(FrameRateInput.parse("30", maximum: 60), 30)
     XCTAssertEqual(FrameRateInput.parse(" 45 ", maximum: 60), 45)

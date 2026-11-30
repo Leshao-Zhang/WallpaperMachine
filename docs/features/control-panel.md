@@ -864,6 +864,19 @@ target display, else the main one. Below the picker:
   mute on or off directly from the popover; while **Mute All** is on, the wallpaper's own mute
   button and slider lock and the note says why. An open control panel's inspector showing
   another wallpaper keeps its options, and a drag on them goes on.
+- For a scene or a video, how it is drawn on that display, in a row shaped like the sound's: a
+  glyph button opens the **Scaling mode** menu with the inspector's modes (**Original size**,
+  **Stretch**, **Fit**, **Fit with blurred backdrop**, **Fill**, **Fill with blurred
+  backdrop**), saved at once, and beside it the **Scale percentage** slider from 10% to 100%
+  ([scale factor](wallpaper-properties.md#properties)) under the mode's name, applied when the
+  thumb is let go or moved by a key, as Settings → Displays applies it: together with anything
+  else of that wallpaper still waiting for **Apply changes**. A factor above 1 holds the thumb at 100%
+  and its readout says the factor's own percentage; letting the thumb go there changes nothing.
+  Both controls show the value last chosen until it is saved, so a quick second choice is never
+  dropped, and the change goes to that display only, even when another display shows the same
+  wallpaper. If the display shows another wallpaper by the time the change runs, it is refused
+  under the panel. A web page always fills its window, so a web wallpaper has neither control.
+  As with the sound, an open inspector showing another wallpaper keeps its options.
 - A quick switcher of eight wallpapers that can play (supported and not held back after a
   crash), under **Favorites**, or **All wallpapers** when no favorite other than the shown one
   can play. The shown wallpaper is always first and ringed; the others are shuffled. **Show
@@ -889,10 +902,11 @@ entry available without following you across panel pages.
 
 Nothing of it runs while it is closed: it follows the stores, reads the stamps of the covers on
 show (from the Installed covers' cache, never a full-size preview or a live render) and reads
-the selected display's wallpaper volume first, then prefetches the cover thumbnail and volume of
-the wallpapers assigned to any other displays while the panel stays open (sharing one read when
-displays show the same wallpaper, reusing an in-flight read if you switch early, and keeping the
-**Volume** label steady until the value lands). Each opening builds it again.
+the selected display's wallpaper options (its volume, and its scaling on each display) first,
+then prefetches the cover thumbnail and options of the wallpapers assigned to any other displays
+while the panel stays open (sharing one read when displays show the same wallpaper, reusing an
+in-flight read if you switch early, and keeping the **Volume** and scaling rows steady until the
+values land). Each opening builds it again.
 `StatusPanelModel` (`App/Services/Automation/`) decides what it shows and the switcher's draw
 without AppKit; `StatusPanelController` and `StatusPanelView` (`App/Views/ControlPanel/MenuBar/`)
 hold and draw it; `AppDelegate+StatusPanel` routes the click and carries out its commands.
