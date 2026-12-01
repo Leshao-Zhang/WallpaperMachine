@@ -1,0 +1,234 @@
+# Build both architectures and publish them on a GitHub Release. Fork only.
+#
+# Upstream's `Build` workflow signs with the project's Developer ID, notarizes with
+# Apple, and signs a Sparkle appcast with a private key this fork does not hold, so it
+# cannot run here. This workflow does the part a fork can do on its own: a native
+# Release build per CPU, a disk image per architecture, and a release that carries them.
+#
+# The images are signed ad hoc (`scripts/package.py`'s default `-`) and not notarized,
+# so a downloaded copy needs Open Anyway once. The app bundles no Sparkle public key,
+# which upstream's updater treats as "no updater": these builds update by installing the
+# next release's disk image.
+#
+# Push a version tag (`git tag v1.17.1 && git push origin v1.17.1`) to build and publish
+# it, or run this by hand with an existing tag to rebuild one. The build applies the
+# tag's version to the tree with `scripts/bump_version.py --apply`, as upstream's
+# rehearsal does, so the bundle and the image name carry the tag's version.
+name: Fork release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish, like v1.17.1."
+        required: true
+        type: string
+      draft:
+        description: "Create the release as a draft, to try the build without publishing it."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  app-icon:
+    # `build` waits for this job, so the icon is compiled once. It has to be macOS 26:
+    # on macOS 15, Xcode 26's actool crashes on most .icon compiles.
+    name: App icon (macOS 26)
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Compile the app icon
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2010 # Xcode bundle names carry no odd characters
+          xcode="$(ls -d /Applications/Xcode_26*.app | grep -iv beta | sort -V | tail -n 1)"
+          sudo xcode-select -s "${xcode}"
+          python3 scripts/build.py --compile-app-icon "${RUNNER_TEMP}/app-icon"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-icon
+          path: ${{ runner.temp }}/app-icon/
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    name: Build (${{ matrix.arch }})
+    # The icon job is about a minute against this job's ten, and taking it first keeps
+    # the artifact lookup upstream does by hand out of this workflow.
+    needs: app-icon
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Build as the tag's version
+        # The tree as upstream's bump commit would leave it, so the bundle, the image name
+        # and the tag agree. `--apply` skips a tree that already carries the version.
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: python3 scripts/bump_version.py --spec "${TAG#v}" --apply
+
+      - uses: ./.github/actions/prepare-build
+        with:
+          # Restore only: a release must not spend its time uploading caches.
+          save-object-cache: "false"
+          reuse-renderer-build: "true"
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 scripts/build.py --configuration Release --no-app-icon
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-icon
+          path: ${{ runner.temp }}/app-icon
+
+      - name: Add the app icon
+        run: python3 scripts/build.py --configuration Release --install-app-icon "${RUNNER_TEMP}/app-icon"
+
+      - name: Package
+        # Ad hoc signing (`-`, the default) and no notarization: this fork has no
+        # Developer ID certificate. `--require-deployment-target` still fails the job when
+        # a bundled library needs a newer macOS than the project's 15.0.
+        run: python3 scripts/package.py --configuration Release --require-deployment-target
+
+      - name: Check the disk image
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          directory="build/Build/Products/Release"
+          app="${directory}/WallpaperMachine.app/Contents/MacOS/WallpaperMachine"
+          extension="${directory}/WallpaperMachine.app/Contents/Extensions/WallpaperMachineExtension.appex/Contents/MacOS/WallpaperMachineExtension"
+          if [ "$(uname -m)" != "${ARCH}" ]; then
+            echo "::error::This runner is $(uname -m), not ${ARCH}."
+            exit 1
+          fi
+          for binary in "${app}" "${extension}"; do
+            slices="$(lipo -archs "${binary}")"
+            if [ "${slices}" != "${ARCH}" ]; then
+              echo "::error::${binary} is ${slices}, not ${ARCH}."
+              exit 1
+            fi
+          done
+          name="WallpaperMachine-${TAG#v}-${ARCH}.dmg"
+          if [ ! -f "${directory}/${name}" ]; then
+            echo "::error::No ${name} in ${directory}. scripts/package.py names the image from the built bundle's CFBundleShortVersionString, so the version bump never reached this build."
+            ls -1 "${directory}"/*.dmg 2>/dev/null || true
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/release"
+          cp "${directory}/${name}" "${directory}/${name}.sha256" "${RUNNER_TEMP}/release/"
+          {
+            echo "### \`${name}\`"
+            echo ""
+            echo '```'
+            cat "${directory}/${name}.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the build log of a failed build
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs-${{ matrix.arch }}
+          path: artifacts/build/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          # A disk image is already compressed.
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+
+      - name: Check both disk images
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          directory="${RUNNER_TEMP}/release"
+          for arch in arm64 x86_64; do
+            name="WallpaperMachine-${version}-${arch}.dmg"
+            if [ ! -f "${directory}/${name}" ] || [ ! -f "${directory}/${name}.sha256" ]; then
+              echo "::error::No ${name} and its checksum in the release artifacts."
+              ls -1 "${directory}" || true
+              exit 1
+            fi
+            (cd "${directory}" && sha256sum -c "${name}.sha256")
+            echo "### \`${name}\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          DRAFT: ${{ inputs.draft }}
+        # A release that exists fails here rather than being clobbered: delete it
+        # deliberately and run this again.
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          directory="${RUNNER_TEMP}/release"
+          notes="${RUNNER_TEMP}/notes.md"
+          cat > "${notes}" <<NOTES
+          Built by GitHub Actions from \`${TAG}\`: one native disk image per CPU.
+
+          - \`WallpaperMachine-${version}-arm64.dmg\` — Apple silicon (\`macos-15\`)
+          - \`WallpaperMachine-${version}-x86_64.dmg\` — Intel (\`macos-15-intel\`)
+
+          These builds are signed ad hoc and not notarized, so macOS asks once:
+          right-click the app → **Open**, or **System Settings → Privacy & Security →
+          Open Anyway**. Verify a download against its \`.sha256\` sidecar
+          (\`shasum -a 256 -c WallpaperMachine-${version}-arm64.dmg.sha256\`).
+          NOTES
+          gh release create "$TAG" --verify-tag ${DRAFT:+--draft} --title "$TAG" --notes-file "${notes}" \
+            "${directory}/WallpaperMachine-${version}-arm64.dmg" \
+            "${directory}/WallpaperMachine-${version}-arm64.dmg.sha256" \
+            "${directory}/WallpaperMachine-${version}-x86_64.dmg" \
+            "${directory}/WallpaperMachine-${version}-x86_64.dmg.sha256"
