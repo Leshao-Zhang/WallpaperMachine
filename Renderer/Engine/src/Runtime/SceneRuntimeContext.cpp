@@ -1059,7 +1059,9 @@ void SceneRuntimeContext::FitTextLayerComposite(SceneNode& node,
     const auto found = m_scene->renderTargets.find(LayerCompositeTargetKey(node.ID()));
     if (found == m_scene->renderTargets.end()) return;
     auto&      target = found->second;
-    const auto [width, height] = TextCardTexelExtent(card.size);
+    const auto extent = TextCardTexelExtent(card.size);
+    const int32_t width  = std::min(extent[0], kTextEffectExtentLimit);
+    const int32_t height = std::min(extent[1], kTextEffectExtentLimit);
     const auto current_width  = target.authored_width > 0 ? target.authored_width : target.width;
     const auto current_height = target.authored_height > 0 ? target.authored_height : target.height;
     if (current_width == width && current_height == height) return;
@@ -1071,6 +1073,17 @@ void SceneRuntimeContext::FitTextLayerComposite(SceneNode& node,
 DynamicValue* SceneRuntimeContext::FindPropertyValue(std::string_view name) const {
     const auto found = m_property_values.find(name);
     return found == m_property_values.end() ? nullptr : found->second;
+}
+
+bool SceneRuntimeContext::IsUserShortcutProperty(std::string_view name) const {
+    const std::string key(name);
+    if (const auto authored = m_default_properties.find(key); authored != m_default_properties.end()) {
+        return authored->second.is_user_shortcut;
+    }
+    if (const auto live = m_project_properties.find(key); live != m_project_properties.end()) {
+        return live->second.is_user_shortcut;
+    }
+    return false;
 }
 
 DynamicValue* SceneRuntimeContext::FollowProperty(std::string_view name, const DynamicValue& authored) {
@@ -1999,6 +2012,24 @@ int32_t SceneRuntimeContext::EffectMaterialIndexByName(std::string_view referenc
     return -1;
 }
 
+std::vector<float> SceneRuntimeContext::EffectMaterialProperty(std::string_view reference,
+                                                               std::string_view name) const {
+    if (name.empty()) return {};
+    const auto found = m_effect_objects.find(std::string(reference));
+    if (found == m_effect_objects.end()) return {};
+    for (std::size_t i = 0; i < found->second.passes.size(); ++i) {
+        const auto& pass = found->second.passes[i];
+        if (! pass.aliases.contains(std::string(name))) continue;
+        auto values = EffectMaterialConstant(reference, i, name);
+        if (values.empty()) continue;
+        if (values.size() == 1 && pass.rad2deg.contains(std::string(name))) {
+            values[0] /= 0.017453292f;
+        }
+        return values;
+    }
+    return {};
+}
+
 bool SceneRuntimeContext::SetEffectMaterialProperty(std::string_view reference, std::string_view name,
                                                      std::span<const float> values, bool scalar) {
     if (name.empty() || values.empty() || values.size() > 4) return false;
@@ -2275,6 +2306,7 @@ void SceneRuntimeContext::ApplyAnchoredTransform(const std::string& name) {
 
     const linalg::Vector3f direction = AnchorDirection(alignment.alignment);
     if (direction.x() == 0.0f && direction.y() == 0.0f) {
+        if (!node->IgnoresParentTransform()) node->ClearChildFrame();
         alignment.transform_dirty    = false;
         alignment.cached_translate   = alignment.origin;
         alignment.rotation           = node->Rotation();
@@ -2294,6 +2326,11 @@ void SceneRuntimeContext::ApplyAnchoredTransform(const std::string& name) {
                                       direction.y() * size.y() * extent.y() * 0.5f, 0.0f);
         alignment.rotation         = node->Rotation();
         alignment.cached_translate = alignment.origin + NodeRotationMatrix(alignment.rotation) * offset;
+        // Children use the authored origin, not the aligned picture's centre.
+        // Rebuild this existing frame only when its inputs change; idle ticks
+        // neither recalculate matrices nor invalidate the child subtree.
+        if (!node->IgnoresParentTransform())
+            node->SetChildFrame(alignment.origin, node->Scale(), alignment.rotation);
         alignment.transform_dirty  = false;
     }
     node->SetTranslate(alignment.cached_translate);
@@ -2890,11 +2927,17 @@ void SceneRuntimeContext::RegisterSceneScript(std::string script_source, std::st
     m_scene_scripts.push_back(SceneScriptBinding { .script = std::move(program) });
 }
 
-void SceneRuntimeContext::RegisterNodeVideoTexture(std::string name, std::string texture_key) {
+void SceneRuntimeContext::RegisterNodeVideoTexture(std::string name, std::string texture_key,
+                                                  double duration_seconds) {
     if (name.empty() || texture_key.empty()) return;
     auto& keys = m_node_video_textures[name];
     if (std::find(keys.begin(), keys.end(), texture_key) == keys.end()) keys.push_back(texture_key);
-    m_video_texture_playback.try_emplace(std::move(texture_key));
+    auto& clock = m_video_texture_playback.try_emplace(std::move(texture_key)).first->second;
+    // Scripts may cache duration during init. Seed it from the header before they start,
+    // without resetting a clock already shared by another layer or a runtime-created copy.
+    if (clock.duration_seconds <= 0.0 && std::isfinite(duration_seconds) && duration_seconds > 0.0) {
+        clock.duration_seconds = duration_seconds;
+    }
 }
 
 void SceneRuntimeContext::RegisterSoundLayer(std::string                    name,
@@ -3313,6 +3356,15 @@ std::string SceneRuntimeContext::CreateLayerFromTemplate(std::string_view reques
 
     RegisterNode(key, copy.get());
     RegisterNodeSize(key, size);
+    // The copied image keeps its alignment and authored child origin as well
+    // as its drawn centre. Its later transform edits must not collapse the two.
+    if (source.HasChildFrame() && !source.IgnoresParentTransform()) {
+        if (const auto anchor = m_node_alignment.find(source.Name()); anchor != m_node_alignment.end()) {
+            m_node_alignment[key] = anchor->second;
+            m_node_alignment[key].transform_dirty = true;
+            ApplyAnchoredTransform(key);
+        }
+    }
     m_script_created_layers.insert(key);
     m_node_template_paths[key] = found_path;
     if (const auto target = m_node_cursor_targets.find(std::string_view(source.Name()));
@@ -3552,16 +3604,20 @@ std::optional<float> SceneRuntimeContext::NodeAlpha(std::string_view name) const
     return iterator->second.value;
 }
 
-bool SceneRuntimeContext::SetNodeAlpha(std::string_view name, float value) {
+bool SceneRuntimeContext::SetNodeAlpha(std::string_view name, float value, bool interactive) {
     const auto iterator = m_node_alpha.find(std::string(name));
     if (iterator == m_node_alpha.end()) return false;
+    if (interactive) {
+        iterator->second.interactive = true;
+        m_has_interactive_layer_state = true;
+    }
     if (iterator->second.value == value) return true;
     iterator->second.value = value;
     for (const auto& material : iterator->second.materials) ApplyMaterialAlpha(*material, value);
     return true;
 }
 
-bool SceneRuntimeContext::SetNodeVisible(std::string_view name, bool visible) {
+bool SceneRuntimeContext::SetNodeVisible(std::string_view name, bool visible, bool interactive) {
     const std::string key(name);
     // The script's write is the bound flag's too, even where the node is missing.
     if (const auto bound = m_node_visibility.find(key);
@@ -3573,6 +3629,10 @@ bool SceneRuntimeContext::SetNodeVisible(std::string_view name, bool visible) {
     if (found == m_nodes.end() || found->second == nullptr) return false;
     SceneNode* node = found->second;
     const bool was  = node->Visible();
+    if (interactive) {
+        node->MarkInteractiveVisibility();
+        m_has_interactive_layer_state = true;
+    }
     node->SetVisible(visible);
     // From here on the script decides this layer's visibility, so later graphs include it
     // even while it is hidden.
@@ -3596,9 +3656,11 @@ bool SceneRuntimeContext::SetNodeTranslate(std::string_view name, const linalg::
     const auto found = m_nodes.find(key);
     if (found == m_nodes.end() || found->second == nullptr) return false;
     if (const auto alignment = m_node_alignment.find(key); alignment != m_node_alignment.end()) {
-        if (!(alignment->second.origin == value)) found->second->MarkTransparentOriginChanged();
-        alignment->second.origin          = value;
-        alignment->second.transform_dirty = true;
+        if (!(alignment->second.origin == value)) {
+            found->second->MarkTransparentOriginChanged();
+            alignment->second.origin          = value;
+            alignment->second.transform_dirty = true;
+        }
     }
     ApplyAnchoredTransform(key);
     return true;
@@ -3613,8 +3675,10 @@ bool SceneRuntimeContext::SetNodeScale(std::string_view name, const linalg::Vect
     const auto found = m_nodes.find(key);
     if (found == m_nodes.end() || found->second == nullptr) return false;
     if (const auto alignment = m_node_alignment.find(key); alignment != m_node_alignment.end()) {
-        alignment->second.scale           = value;
-        alignment->second.transform_dirty = true;
+        if (!(alignment->second.scale == value)) {
+            alignment->second.scale           = value;
+            alignment->second.transform_dirty = true;
+        }
     }
     found->second->SetScale(value);
     ApplyAnchoredTransform(key);
@@ -3630,6 +3694,7 @@ bool SceneRuntimeContext::SetNodeAlignment(std::string_view name, std::string al
         return false;
     }
     NodeAlignmentBinding& anchor = entry->second;
+    if (anchor.alignment == alignment) return true;
     const auto            before = AnchorDirection(anchor.alignment);
     if (before.x() == 0.0f && before.y() == 0.0f) {
         // A layer with no anchor: where it stands now is the origin, and scaling it from
@@ -5675,8 +5740,12 @@ bool SceneRuntimeContext::SetNodeSize(std::string_view name, const linalg::Vecto
     stretched->SetPointSize(mesh->PointSize());
     for (const auto& submesh : mesh->Submeshes()) {
         SceneMesh::Submesh copy;
-        copy.material_slot   = submesh.material_slot;
-        copy.output_override = submesh.output_override;
+        copy.material_slot    = submesh.material_slot;
+        copy.geometry_source  = submesh.geometry_source;
+        copy.output_override  = submesh.output_override;
+        copy.clear_output     = submesh.clear_output;
+        copy.dynamic_vertices = submesh.dynamic_vertices;
+        copy.dynamic_indices  = submesh.dynamic_indices;
         copy.SetDrawRanges(submesh.DrawRanges());
         for (std::size_t a = 0; a < submesh.VertexCount(); ++a) {
             const auto&       source = submesh.GetVertexArray(a);

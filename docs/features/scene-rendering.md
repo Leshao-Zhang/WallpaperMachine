@@ -183,6 +183,22 @@ Wallpaper Engine, which registers each script while it parses the object list an
 dispatches `update` down that list (`sub_1401A4DB0`, `sub_140177AD0`). What `init`
 returns is the property's value from then on, as what `update` returns is: a drag
 handle hides itself there, and a typing text starts empty.
+`shared` is a replaceable scene-wide value: assigning `shared = { ... }` in one
+script makes the replacement visible to existing and later scripts, just as mutating
+`shared.name` does. A media widget can initialize its shared visibility switches this
+way; treating the global as read-only leaves the widget hidden even when song events
+and audio samples arrive.
+`thisLayer` and `thisObject` follow the active script when a shared function or
+constructor reads them. A shared listener constructor therefore captures the layer
+registering the listener, not the layer that defined the constructor; an explicit
+saved layer reference still keeps its original target. Timers, registered event and
+animation/video callbacks, and Promise `then` handlers retain their registering
+program's context, and nested callbacks restore their caller even when they throw.
+Outside a host callback, the names retain the defining program's layer/object
+fallback, including ordinary asynchronous continuations. Promise jobs drain after
+the outermost library call returns, not inside nested template loading, so an
+async template script cannot inherit its loader's active layer. Script-local
+declarations still shadow these host names.
 A property script without `update` (an `init` that plays an animation, a click handler)
 costs no call into the script runtime on a tick where no timer is due and no audio
 buffer is registered: that call would only have run those. Its parameters and the
@@ -295,7 +311,11 @@ layer's own matrix, not the one it is drawn with: a camera parallax and the iden
 a layer drawn through its effects renders from are not in it. A layer anchored to an
 edge or a corner (`alignment`) answers the centre of its quad, which its anchor
 places, while `layer.origin` still reads the anchor. A layer that ignores its parent's
-transform answers its own placement. `layer.getChildren()` answers the direct children
+transform answers its own placement. Image alignment moves only the image's centre;
+ordinary children and puppet attachments inherit the parent's origin, scale and angles
+before that offset. This also applies to aligned attached images with children and to
+runtime transform edits, timelines and copied image layers.
+`layer.getChildren()` answers the direct children
 of the layer in scene order, `layer.rotateObjectSpace(angles)` turns the layer about its
 own axes by Euler angles in radians, and `layer.getEffectCount()` and
 `layer.getEffect(indexOrName)` return the layer's authored effects (built even when
@@ -310,7 +330,17 @@ constants by material name or uniform; a read answers the value the material hol
 scene's authored value, or the shader's default until something writes it) as a number or a
 `Vec2` to `Vec4` by the constant's width.
 `setMaterialProperty` writes every pass declaring the alias, converting displayed degrees
-to radians for `conversion: "rad2deg"`. Material constants retain floating-point storage,
+to radians for `conversion: "rad2deg"`. Direct property reads and writes on an effect
+object (`effect.stage`, `effect.scale`, etc.) forward to the same material-property
+aliases (reversing `rad2deg` on reads) and fall back to a script-owned property store
+for unknown names, leaving the layer's own properties untouched. A script on an effect
+pass's shader constant — including handler-only scripts exporting `init` or
+`applyUserProperties` without `update` — receives that effect as `thisObject` (with
+`getAnimation()` still returning the setting's own timeline when keyed); a script on a
+particle layer's `instanceoverride` receives `thisLayer.instance` as `thisObject`, and
+handler-only scripts on layer `color`, `alpha`, `brightness` and `parallaxDepth`
+(coercing scalar user properties to `Vec2`/`Vec4` on vector settings) attach and run
+their handlers as well. Material constants retain floating-point storage,
 including the raw float bits observed by a shader uniform declared as `int`, as in
 Wallpaper Engine. `lookAt(target, up)` turns a layer toward a point in its parent's
 coordinate space, keeping its origin; `lookAtYaw` first removes the direction's
@@ -335,8 +365,9 @@ an error, preserving the layer's local components even when adjustment was reque
 
 `getAttachmentIndex` matches names exactly, including an authored empty name.
 `getAttachmentMatrix`, `getAttachmentOrigin` and `getAttachmentAngles` read the
-current bone pose in world space; an unknown attachment uses the layer's own
-transform. Bone writes refresh attached children immediately, and reparenting
+current bone pose in world space, using the same pre-alignment parent frame as
+attached children; an unknown attachment uses the layer's own transform.
+Bone writes refresh attached children immediately, and reparenting
 removes the previous bone binding. `transformAttachmentToTexture` returns a `Mat3`
 with unit texture-space axes and a UV origin, including WE's half-texel offset and
 the current source/receiver cameras and transforms. Its parallax offsets are the
@@ -368,6 +399,12 @@ only the keys it changed, under one lock per file), and once more when its scrip
 down. The preview window reads the same files and never writes; the lock screen reads the copy
 published with its revision, taken at publish time, and never writes either. Resetting
 properties keeps the storage; deleting the wallpaper deletes its folder; backups include it.
+
+A button script can also change a layer without calling `localStorage.set`. When the
+[lock screen or screen saver follows the desktop](lock-screen.md#scene-renderer), it
+can take the current visibility and alpha of the authored layers that script wrote,
+including the end of a fade completed in `update()`. This is a one-time visual
+handoff, not saved script storage.
 
 A layer's `origin`, `scale` and `angles`, and an image layer's `color`, can be keyed on
 a timeline (`animation`: curves `c0` to `c2` and `options`), and all four play the
@@ -454,6 +491,30 @@ layer's own pass and again by the skinned pass its chain ends in, and both carry
 layer's colour and alpha, as an authored alpha always did and a script's write now
 does ([known limitations](../testing/renderer.md#known-limitations)).
 
+A directly drawn image puppet samples the picture, not the unused space around it
+in a padded texture. The renderer maps each mesh's primary texture coordinates
+when it loads the mesh; neither animation nor drawing needs an extra pass.
+Under effects, the flat input card already handles padding, so the closing mesh
+uses its original coordinates.
+
+When a puppet has clipping masks — drawn directly or through an effect chain —
+unclipped parts draw in authored part order, and each mask's clipped parts draw
+immediately after the highest source part across that mask's enclosing chain, in
+ascending clipped part order at each anchor. This keeps a clipped part whose
+authored index precedes its mask source (such as an iris before a sclera) visible
+over that source while letting later unclipped parts (such as eyelashes or eyelids)
+cover it. Consecutive clipped draws with identical mask coverage reuse the mask
+target until another mask replaces it, and every submesh of a masked puppet shares
+its geometry buffers. Under an effect chain, effects still run on the flat texture
+and the closing pass applies the same clipping order. Puppets without clipping masks
+do not draw a mask target.
+
+When a composition copies the background, a child's closing effect draws its colour
+without changing the destination alpha by default. This keeps translucent edges of
+overlapping puppet parts from cutting seams in an otherwise opaque image. A plain
+child still blends its alpha into the copy; a composition without a background copy
+still takes the maximum alpha of its children.
+
 A scene follows the cursor anywhere on its display, but, as in Wallpaper Engine, a
 mouse press counts only where it lands on the desktop: the wallpaper, Finder's icons or
 a desktop widget. A click in another app's window, in the menu bar or the Dock, or in
@@ -500,6 +561,12 @@ and `HLSL_SM40` as Wallpaper Engine does, so the Direct3D branches of an effect'
 shaders are the ones compiled: the flipped screen coordinate of the compositing
 pass, a brace-listed sample kernel, and a light falloff that stays defined beyond a
 light's radius.
+
+Shader `dot` calls follow Wallpaper Engine's argument conversions: vectors of different
+widths use their shared leading components, a scalar beside a vector is repeated, and
+two scalars multiply. Fog effects can use a four-component sampled colour with three
+luminance weights without falling back to the error shader. These conversions happen
+during shader translation and add no rendering passes.
 
 A vertex shader may assign to its own inputs, as Wallpaper Engine's HLSL lets it (the
 Shadow effect's default `a_TexCoord *= atFactor`, a factor of 1 at its default
@@ -937,11 +1004,18 @@ the only text write compared with Wallpaper Engine's frames. A write from anythi
 else, such as another property's script, a scene script, a cursor handler or another
 layer's script, is the layer's text until the text property's own value is applied on
 the next tick; which script Wallpaper Engine lets win when two write one text is not
-established (the one frame that covers it shows the text script's value). Effect and
-video output of Native Metal has not been compared against real wallpapers.
+established (the one frame that covers it shows the text script's value). That text
+comparison does not establish broader effect or video parity.
 
 A video texture plays against the clock of the layer that shows it, the scene's until a script
-moves it, on both renderers. A render graph built again under a playing video (a text layer
+moves it, on both renderers. A loose or embedded video's duration is supplied from
+the cached texture header when its layer is registered, before scripts initialize.
+An `init()` that caches `getVideoTexture().duration` therefore sees the clip's
+length, including when it initially hides the layer for a delayed start. Registering
+another layer using the same video preserves its running clock. This uses the
+existing load-time metadata and adds no per-frame probe or decode.
+
+A render graph built again under a playing video (a text layer
 whose card changes size in texels, a property that shows or hides a layer, a change of the
 render scale on Native Metal) does not close the videos the new graph still shows. Wallpaper Engine resizes a text
 card's buffers in place and touches nothing else a scene holds, so its video neither goes back
@@ -1769,17 +1843,21 @@ or the preview stays in place.
 
 ### Fit with blurred backdrop
 
-`FIT_BLURRED` (the C ABI's scaling mode 4, `fit_blurred` in a display's `monitors` entry,
-`MatchBlurred` across the bridge) lays the picture out exactly as Fit does, position,
-scale factor and pointer mapping included, and fills the room around it with a blurred,
-darker copy of the same live picture instead of the clear colour
-([user-facing behaviour](wallpaper-properties.md#fit-with-blurred-backdrop)). The layout
+`FIT_BLURRED` (C ABI scaling mode 4, `fit_blurred` in a display's `monitors` entry,
+`MatchBlurred` across the bridge) and `FILL_BLURRED` (C ABI scaling mode 5,
+`fill_blurred`, `FillBlurred` across the bridge) lay the picture out exactly as Fit or
+Fill does, position, scale factor and pointer mapping included, and fill any room left
+around it with a blurred, darker copy of the same live picture instead of the clear colour
+([user-facing behaviour](wallpaper-properties.md#fit-with-blurred-backdrop)). Under
+`FILL_BLURRED`, a scale factor of 1 or more covers the display so `layout.backdrop` is
+false and no backdrop images are allocated or drawn; scaling below 1 opens room on one or
+both axes and draws the same backdrop. The layout
 (`ComputeWallpaperScalingLayout`) adds `backdrop_px`, the picture as Fill at a factor of 1
 places it, centred whatever the position, and `backdrop`, whether the picture leaves room:
 a gap of one pixel, the most rounding leaves when the shapes match, is none. The copy is
-drawn only into that room (`ComputeWallpaperBackdropBands`), so the picture's pixels are
-Fit's byte for byte. Both backends build the copy the same way
-(`Presentation/WallpaperBackdrop.hpp`, `MetalWallpaperBackdrop`, `WallpaperBackdropPass`):
+drawn only into that room (`ComputeSurroundBands`), so the picture's pixels are Fit's or
+Fill's byte for byte. Both modes share the same Native Metal backdrop pipeline
+(`Presentation/BackdropGeometry.hpp`, `MetalBackdrop`):
 the scene's output is reduced to an image 128 texels on its longer side, a picture longer
 than 1024 texels first to an eighth of its size in an 8-bit image, with bilinear taps at
 most four texels apart; HDR linear output keeps that first reduction half-float so
@@ -2095,6 +2173,19 @@ its buffer to itself instead of sharing it with other targets, inside the same r
 budget as any other reused pass (on 3784370784, two 768x768 buffers, about 2.4 MB); while
 music plays it is redrawn on most frames all the same.
 
+A pass whose only per-frame input is camera parallax (`kParallax`: `g_ParallaxPosition` or
+the parallax displacement added to a layer's model matrix) is reusable in the same way while
+its parallax state is unchanged: the exact `g_ParallaxPosition` vector and model-matrix
+displacement the pass's uniforms carry are folded into its per-frame sample
+(`WPShaderValueUpdater::ParallaxStateHash`), so any cursor movement, parallax-depth edit or
+root-origin shift that changes them redraws the target immediately, while stillness reuses it
+and lets a parallax-only scene skip redundant presents. Once eased parallax closes within a
+sub-pixel threshold (`1e-4` in normalized coordinates) of the cursor target, it snaps cleanly
+to the target so reuse resumes instead of chasing float32 tail noise. Passes that bind raw
+live pointer uniforms (`g_PointerPosition`, `g_PointerPositionLast`, `g_PointerState`) stay
+uncached. `WALLPAPER_MACHINE_PARALLAX_REUSE=0` redraws parallax passes on every frame, for
+comparison.
+
 A layer's own picture and its effects up to the last are drawn into the layer's own
 buffers, through a camera local to the layer, so where the layer sits and where the
 scene camera looks reach them only through the uniforms that say so: the effect
@@ -2203,11 +2294,33 @@ without sharing (`WALLPAPER_MACHINE_METAL_TARGET_SHARING=0`).
 `WALLPAPER_MACHINE_SCENE_PASS_MERGE=0` restores the order and the attachments as they were
 ([A/B switches](../testing/power-benchmark.md#ab-comparison-entry-points)).
 
-What still splits the scene's image is mostly a draw that reads it: a blend mode or a lens
-that samples the picture under it through a copy. Where such a draw reads only its own
-pixel, an Apple GPU could read the destination inside the same render pass (programmable
-blending) with no copy and no split, once the shader compiler can prove the read is of
-the fragment's own texel.
+A draw that samples its own output normally needs a snapshot. On Apple GPUs, Native
+Metal can read the destination through a fragment `[[color(0)]]` input when the
+program reads its own texel and the draw shades each covered pixel at most once.
+The shader compiler recognizes integer texel loads and point samples that divide
+the fragment position by the exact power-of-two attachment dimensions. It also
+links a fragment's projected screen UV to a vertex varying written from the final
+clip position, including the Metal Y orientation. Independent material lookups
+remain ordinary texture samples.
+
+The draw can submit one triangle or a static rectangle made from two triangles
+sharing a diagonal. For projected reads, Metal checks the full viewport, a
+single-sample target and the current position matrix. The rectangle must remain
+axis-aligned, unclipped and at constant positive W on a raster up to 4096 pixels
+per axis. Point sampling and integer loads support RGBA8, BGRA8 and RGBA16Float.
+A projected linear lookup keeps the original sampler and snapshot because even a
+subtexel interpolation difference can cross a threshold in the fragment shader. The material
+keeps its blend state, write mask and discard behavior. Displaced reads, explicit
+derivatives, overlapping primitives and skinned draws keep their snapshots.
+The scheduler can group a private snapshot with its source while preserving the
+graph's ordering dependencies. A matrix that falls outside the accepted range
+uses the draw's original snapshot or texture trade.
+
+A snapshot that must survive a pass split can still use a texture trade when its
+allocations are exclusive and the reuse cache has pinned neither target. The cache may
+track the signature of an image that a delayed consumer reads, even when the renderer
+redraws that image each frame. Such a trade lets the reader open with a copy and lets
+successive snapshots reuse allocations.
 
 ### 2D scene resolution
 
@@ -2218,7 +2331,11 @@ size their render targets from one shared function
 (`ResolveScreenBoundRenderTargetSizes`): the default target and every target that
 follows the screen come from the raster, a target the author sized keeps scaling
 with the render scale alone, and the canvas stays the source extent of layout,
-cursor mapping and scripts. SDR uses the Fill layout of the canvas over the
+cursor mapping and scripts. A layer-local effect buffer reports its authored size
+in `g_TextureNResolution`, so a shader that places a file texture by its pixel
+size does not zoom it when the render scale drops. `g_TextureNTexel` still
+describes the allocated buffer for sampling, and screen-bound buffers report the
+raster dimensions. SDR uses the Fill layout of the canvas over the
 output in whole points, at the display's backing scale, and draws that whole
 canvas-cover raster. With the experimental SDR display framing on
 ([**Draw only the visible part of cropped scenes**](performance.md#draw-only-the-visible-part-of-cropped-scenes),
@@ -2235,7 +2352,8 @@ does not rasterize a translated projection to the same sub-pixel positions, whic
 leaves single-level differences on a fraction of a percent of pixels at content
 edges in some frames, and more on thin geometry. A cover raster that is not a multiple
 of that grid, a mip-mapped screen-sized target, a capped raster, a zoom below 1, Fit,
-Stretch, original size showing the whole canvas, Fit with blurred backdrop and a scene
+Stretch, original size showing the whole canvas, Fit with blurred backdrop, Fill with
+blurred backdrop and a scene
 MetalFX upscales (render scale below 1 with MetalFX upscaling on: it would upscale the
 window on another grid and its filter reads across the window's edge) draw the whole
 cover raster. The window is sized for a
@@ -2251,7 +2369,8 @@ window (`perf_bench.py identity`).
 at launch. Native HDR Display output
 uses the physical output rectangle: placement and clipping happen before bloom,
 so its edge samples see the same boundary as Wallpaper Engine. Fit with blurred
-backdrop keeps the full canvas-cover raster that the backdrop samples. Canvas size
+backdrop and Fill with blurred backdrop keep the full canvas-cover raster that the
+backdrop samples. Canvas size
 keeps the authored raster. The device's largest texture caps these extents. A
 perspective scene and a plain video do not read this resolution choice.
 
@@ -2264,7 +2383,7 @@ use their existing geometry upload, fixed cards request the existing graph rebui
 A compose layer's card (`composelayer`, such as a project layer over the whole
 canvas) finds the screen position it samples through the framed projection, and its
 texture coordinates only place it in its own buffer, so they are left as they are.
-These updates run at layout events; idle frames add no card scan or relayout. Crossing into or out of Fit with blurred backdrop rebuilds the
+These updates run at layout events; idle frames add no card scan or relayout. Crossing into or out of Fit with blurred backdrop or Fill with blurred backdrop rebuilds the
 raster before the next draw. The change adds no rendering pass or target and usually
 reduces the HDR framebuffer area compared with the canvas-cover raster.
 
@@ -2326,7 +2445,13 @@ caption, a caption the user's own property supplies, an image replaced only when
 resource arrives, and any of those under a supported effect chain all stop their
 clocks; the same layer driven by a script does not.
 
-Pointer-reactive scenes do sleep, and pointer movement wakes them. Property
+Pointer-reactive scenes do sleep, and pointer movement wakes them. When camera parallax has
+easing delay (`cameraparallaxdelay > 0`), the clock stays active after a pointer move while
+the eased parallax offset is still converging toward the cursor, snaps once remaining travel
+drops within the sub-pixel settle threshold (`1e-4`), and stops again with zero idle frames;
+waking from idle uses one ideal frame step so sleep time is not fed into the easing step.
+Finished single-play timelines — including animated material constants — clear both
+`Animation` and `NodeBinding` demand once playback stops so the scene can sleep. Property
 changes, resizes, display reconfiguration, resource updates, poster requests and
 visibility changes all wake the scene, as does a text layout finishing on its own
 thread; a wallpaper the user paused is never woken by any of them. Writing a
@@ -2444,7 +2569,11 @@ An attempt that finds the surface drawing again, because a display change
 rebuilt it in the meantime, does nothing. The wallpaper window shows its placeholder
 for a moment while the surface is rebuilt, and the engine waits for the render thread
 meanwhile, up to the 10 s swapchain acquire timeout in the worst case, as it does for a
-display change.
+display change. Before giving up a Metal layer, both surface reconfiguration and
+renderer destruction drain queued GPU commands and presentation callbacks while the
+layer is still retained. Stopping the frame loop alone does not finish Metal's queued
+`presentDrawable` calls, whose Metal HUD tracking can still access that layer. The
+wait happens only at teardown or reconfiguration; steady frames do not wait.
 
 A failure before the first frame is not retried: the app is still inside its first-frame
 wait, which has its own timeout and rollback, and a retry of its own would race it. The

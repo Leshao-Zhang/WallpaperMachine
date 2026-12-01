@@ -46,6 +46,10 @@ It assembles the Homebrew environment from `scripts/build.py`, then:
 | `--allow-missing-gpu` | CI fallback only: compile a Metal-device probe; its exact exit 77 skips the GPU targets flagged in `REGRESSION_BINARIES` plus the image and reload probes. Compile errors, abnormal exits and timeouts still fail. Default local runs require GPU checks. |
 | `--allow-imprecise-timers` | CI fallback only: compile a timer probe that takes the median of 31 condition-variable waits of 10 ms; its exact exit 77 (median above 15 ms; a Mac measures about 12 ms, hosted VMs 18 ms and more) filters the cadence tests named in `REALTIME_TESTS` out of their binaries. Compile errors, abnormal exits and timeouts still fail. Default local runs require every cadence test. |
 
+For a `--project` with particle emitters, prefix the command with
+`WE_TEST_RANDOM_SEED=1` so the pooled and isolated runs spawn the same particles.
+Without a fixed seed their pictures can differ even when resource reuse is correct.
+
 Reports, SHA-256 hashes, logs, the generated synthetic fixtures and private GPU
 output go under a fresh `artifacts/renderer/adaptive-<timestamp>/` directory,
 with `report.json` as the summary; check binaries live in
@@ -240,6 +244,8 @@ perspective scenes by the ordinary final frame, not by a single dumped target.
 timings. Use a fresh `WE_TEST_OUTPUT` for a cold shader-cache run and repeat the
 same directory for a warm run. It resolves each project's entry/package version
 and render dimensions and discovers text nodes instead of using fixed layer IDs.
+Its `text-<n>.ppm` dumps show single-channel glyph coverage in grayscale and
+four-channel atlases composited over black.
 It tests scene rendering only — not video or web projects, and not AppKit
 presentation. Like production it builds the render graph again on every graph
 mutation (a layer a script creates or shows later).
@@ -460,7 +466,13 @@ no assets prints `skipped: …` and is not a pass).
   scenes, cleanup, suspension, permission and failed-transition rollback, and the
   rebuild after an output device change (`restart_*`); `device_watch::tests`
   covers its debounce and subscriber table with real timers of a few tens of
-  milliseconds, never the CoreAudio listener. `capture::lifecycle_tests::recovery_tests`
+  milliseconds, never the CoreAudio listener. `decision_tests` is the capture
+  controller's decision as a truth table: for every state a backend can report
+  (running, idling for its target app, cleanup pending), with capture wanted or not
+  and a rebuild owed or not, it pins what the backend is asked for, whether a rebuild
+  is still owed and whether capture runs, adds denied permission, failed calls and a
+  start that idles, and checks that dropping the controller stops whatever the
+  backend still holds. `capture::lifecycle_tests::recovery_tests`
   drives the tap stall watch through the real I/O callback with one injected
   `Instant` per check: silence, an idle output device and suspension never rebuild,
   a tap without callbacks is rebuilt once after 3 s, and the rate limit and its
@@ -628,7 +640,13 @@ no assets prints `skipped: …` and is not a pass).
   no effect on a project without a table), and the staged Restore all defaults
   (every default shown but not committed, a chosen file kept, a value behind a
   hidden row reported as modified and then cleared, Revert bringing every value back, Apply persisting the
-  defaults, an unknown wallpaper refused);
+  defaults, an unknown wallpaper refused), and the `staged` flags (an edit stages its own
+  property row only, a restored default is staged but not modified, a chosen file never
+  is, Revert and Apply leave nothing staged; a display row is staged by its scale factor
+  or Enabled switch, never by its scaling mode, which `actor::snapshot_projection` pins
+  for frame rate too, as `actor::engine_options` does for the engine option rows, and
+  `tests::engine_options` through the bridge: an edit stages only its own row, a value set back
+  to its default stays staged, and Apply or Revert leaves none);
   `project::condition` also pins the input bounds (length, nesting, list size) and
   that hostile input returns an error instead of recursing, and
   `project::localization` pins the table bounds (languages, tokens, text size,
@@ -858,10 +876,12 @@ alike, non-finite values fall back to the centre and out-of-range ones clamp, an
 pointer mapping follows the position.
 
 `backdrop_geometry_test` (CPU only, in the check) pins the arithmetic of Fit with blurred
-backdrop: for several shapes (16:9 on an ultrawide, on 16:10, on a portrait display, the
-same shape, a one-pixel rounding gap) the layout's rectangle is Fit's for every factor,
+backdrop (`FIT_BLURRED`, 4) and Fill with blurred backdrop (`FILL_BLURRED`, 5): for
+several shapes (16:9 on an ultrawide, on 16:10, on a portrait display, the same shape, a
+one-pixel rounding gap) each mode's layout rectangle matches Fit or Fill for every factor,
 position and display scale, `backdrop_px` is Fill at a factor of 1, centred, and `backdrop`
-is true exactly when the picture leaves more than a pixel of room; every other mode reports
+is true exactly when the picture leaves more than a pixel of room (`FILL_BLURRED` leaves no
+room at or above factor 1 and leaves room once scaled down); every other mode reports
 none and keeps its rectangle; a mode value past the last is refused. The bands cover the
 display minus the picture exactly (checked by area and by sampled points) without
 overlapping the picture or each other, including a picture moved past an edge, larger than
@@ -870,7 +890,8 @@ an 8-bit 480x270 image) and one for 1000 texels, always ends 128 texels on the l
 and keeps its taps at most four texels apart.
 
 `backdrop_scene_test` (native Metal, headless, in the check) runs a canvas-filling gradient
-through the scene harness as Fit and as Fit with blurred backdrop, with bars left and
+through the scene harness as Fit and Fit with blurred backdrop, and as Fill and Fill with
+blurred backdrop (at factor 1 and scaled down), with bars left and
 right, above and below, mirrored, and for a picture longer than 1024 texels: the picture
 is Fit's byte for byte, Fit's bars are black, the copy's are not, neighbouring pixels of
 the copy differ by at most four steps, the copy equals the gradient Fill-sized at 70% of
@@ -1065,6 +1086,20 @@ own loader. It is test support only and changes no production behaviour. The CMa
 `support/gpu_scene.hpp`, `support/scene_package.hpp` and `support/pixels.hpp`. The harness
 checks itself in `scene_harness_selftest`, which is registered and GPU-gated; read it first
 for working examples.
+
+New GPU scene tests do not go into `Renderer/Engine/tests/metal_scene_draw_smoke.mm`. That
+one source already holds 236 tests in about 21,000 lines, and renderer fixes made in
+parallel that each append a test to it conflict with one another. A new test goes into a
+topic file that uses this harness, in either shape the tree already has. One is a
+`<topic>_gpu_test.mm` source with a suite of its own, added to the sources of the
+`metal_scene_draw_smoke` executable in `Renderer/Engine/tests/CMakeLists.txt` as
+`camera_fade_gpu_test.mm` and the other `*_gpu_test.mm` files are; it runs with that
+registered binary, so the registry does not change. The other is an executable of its own
+that links `scene_test_support`, as `scene_lighting_fog_test` and the other names in that
+file's `scene_render_test` list do; it joins `REGRESSION_BINARIES` with its GPU flag set
+([C++/CMake test binaries](#ccmake-test-binaries)). The one exception is a test that needs
+the older driver in that source's anonymous namespace (`DrawWithRenderer`, `RebuildWatch`):
+it still goes there until the driver is lifted into `tests/support/`.
 
 - **Fixtures** (`scene_package.hpp`, no GPU). A `ScenePackage` is a scratch loose project
   folder in the system temp directory, removed when it goes out of scope. `Put` and
@@ -1578,35 +1613,6 @@ the layer. Shaders written for a test use the engine's dialect (`mul`, `texSampl
   its isolated twin by a few levels everywhere (no clock, label or single layer),
   in a pooled run only, so allocation reuse is not ruled out. Re-run it, and
   investigate if it repeats.
-- **A target a parallax layer draws into is never reused.** The
-  static pass sample (`MetalRender::Impl::frameSample`) does not include the parallax offset
-  `WPShaderValueUpdater::UpdateUniforms` adds to a layer's model matrix (a plain
-  text layer's too: it follows the cursor like an image layer of its depth, and so
-  is the first pass of a compose layer with effects, which reads the screen where
-  the layer's card is drawn), so
-  `FrameVaryingUniforms` reports such a pass as `kParallax`, which becomes
-  `PointerUniform` and keeps the whole target out of the cache
-  (`StaticSubgraphCache::Compile`), whether or not the cursor moves. With
-  on-demand rendering off, a scene whose only motion is parallax redraws its whole
-  frame at the frame cap, as it would with scene optimisation off. Without the
-  report the cache would reuse those targets while the cursor moved and parallax
-  would stop following it. Folding the offset itself into the sample would allow
-  reuse while the cursor is still.
-- **On-demand rendering stops parallax partway.** A scene that sleeps wakes for
-  one frame per pointer event (`wakeForPointer`), but nothing asks for frames
-  while the layers are still easing toward the cursor, so after the pointer stops
-  they rest partway and catch up at its next movement. Parallax eases as Wallpaper
-  Engine eases it, closing `(1 - cameraparallaxdelay / 3) * 10 * frametime` of the
-  remaining way each frame (`WPShaderValueUpdater::FrameBegin`), which approaches
-  the cursor without reaching it; a correct demand needs a threshold on the offset
-  still to travel.
-- **An animated material constant keeps a scene awake after its timeline ends.**
-  `DescribeTimeAdvancingWork` reports `NodeBinding` for every material-constant
-  binding that has an animation, playing or not. The timeline's clock is a
-  registered playback (`RegisterScalarAnimation` in the parser), which the
-  `Animation` reason already counts while it plays, so with on-demand rendering
-  on, a scene whose only motion was such a single-play timeline keeps ticking
-  after it ends.
 - **Layer-image source coverage.** `layerimage` reads CPU-backed RGBA8, BC1/2/3,
   R8/RG8 images and on-demand text glyph samples; encoded video payloads are never
   interpreted as image pixels, and video/render-target donor pixels have no CPU emission

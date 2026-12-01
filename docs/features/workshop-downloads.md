@@ -7,7 +7,8 @@ Steam Community ([subscriptions](#subscriptions)), the Workshop is browsed as th
 account, so the lists match what Steam shows it. The
 bundled Aurora Drift video wallpaper (`Resources/StarterWallpaper`) can be applied
 from Installed without any download. Credentials for a download are entered only
-in the app's own local prompts.
+in the app's own local prompts, or not at all with a [QR-code
+sign-in](#signing-in-with-a-qr-code), which downloads without SteamCMD.
 
 ## Discover
 
@@ -24,30 +25,39 @@ page (grid rules: [control panel](control-panel.md#layout)).
 
 The Filters sidebar (opened from the header's **Filter** button, see [control
 panel](control-panel.md#filtering)) mirrors Wallpaper Engine's own filter list, tag
-for tag and default for default:
+for tag, with Application and Asset excluded by default:
 
 | Group | Boxes | Default |
 | --- | --- | --- |
-| Show only | Approved, Audio responsive, Customizable | all off |
-| Type | Scene, Video, Web; Wallpaper, Preset | all on |
+| Show only | Approved, Audio responsive, Customizable, Hide installed (local) | all off |
+| Type | Scene, Video, Web, Application; Category: Wallpaper, Preset, Asset | Application and Asset off; others on |
 | Age rating | Everyone (G), Questionable (PG-13), Mature (R-18) | Everyone only |
 | Resolution | Widescreen (Standard definition, 1280 x 720, 1366 x 768, 1920 x 1080, 2560 x 1440, 3840 x 2160), Ultrawide (standard, 2560 x 1080, 3440 x 1440), Dual monitor (standard, 3840 x 1080, 5120 x 1440, 7680 x 2160), Triple monitor (standard, 4096 x 768, 5760 x 1080, 7680 x 1440, 11520 x 2160), Portrait monitor / phone (standard, 720 x 1280, 1080 x 1920, 1440 x 2560, 2160 x 3840), Other resolution, Dynamic resolution | all on |
 | Tags (chips) | Abstract, Animal, Anime, Cartoon, CGI, Cyberpunk, Fantasy, Game, Girls, Guys, Landscape, Medieval, Memes, MMD, Music, Nature, Pixel art, Relaxing, Retro, Sci-Fi, Sports, Technology, Television, Vehicle, Unspecified genre | none selected; Unspecified hidden |
 
-A ticked **Show only** box is sent to Steam as `requiredtags[]`, so every ticked
-one must be on an item. A selected Tags chip is sent the same way, so selecting
+A ticked **Show only** tag box is sent to Steam as `requiredtags[]`, so every ticked
+one must be on an item. **Hide installed** filters the current Steam page locally without
+re-querying Steam (and leaves direct link/id lookups visible); when every item on the
+current Steam page is already installed, the grid explains that the page is all installed
+and offers **Show installed** (plus **Next page** when another page exists) instead of
+claiming there are no results. A selected Tags chip (in the sidebar or clicked directly in
+the Workshop inspector) is sent as `requiredtags[]`, so selecting
 Anime shows only items tagged Anime; a hidden chip (Option-click or its context
-menu) is sent as `excludedtags[]`. Every other box starts ticked and unticking it
+menu) is sent as `excludedtags[]`. While the Filters sidebar is collapsed and filters are
+active, an active filter chips strip under the header lets you remove individual active
+filters or clear them at once. An unticked checkbox
 sends the tag as `excludedtags[]`: Steam drops an item carrying *any* excluded
 tag, so a group with everything ticked filters nothing and unticking Video hides
 every Video item. Resolution sub-groups have **All** / **None** shortcuts and
-Tags has **Reset**. Application and Asset items are never offered, so
-those two tags are always excluded (`WorkshopStore.defaultExcludedTags` holds
+Tags has **Reset**. **Application** and **Category → Asset** start unticked;
+ticking either removes its exclusion so those items can appear in searches.
+Application is labeled unsupported on macOS because browsing it does not make
+Windows applications playable (`WorkshopStore.defaultExcludedTags` holds
 the out-of-the-box list: Application, Asset, Questionable, Mature,
 Unspecified). A tag is never both required and excluded: selecting a chip stops
 hiding it and the other way round. The Filter button's
-count is the number of boxes that differ from the defaults; **Clear** restores
-them.
+count is the number of boxes that differ from the defaults (including **Hide installed**);
+**Clear** restores them.
 
 Results open on Most popular this year and can be sorted by Highest rated
 (Steam's all-time `toprated`), Most popular today / Trending this week / Most
@@ -62,7 +72,10 @@ treats unknown `browsesort` values as trending, so none is offered. Wallpaper En
 
 ### Removing a downloaded wallpaper
 
-An installed wallpaper's Steam Workshop inspector offers **Move to Trash**. It uses
+An installed wallpaper's Steam Workshop inspector leads with **Apply wallpaper**
+(**Reapply wallpaper** when the target display shows it already; see
+[Selection versus apply](control-panel.md#selection-versus-apply)) and ends its actions with
+**Move to Trash**, drawn in red after **View on Steam Workshop**. Move to Trash uses
 Installed's confirmation and removal action: after confirmation, the wallpaper stops
 playing, its library copy moves to the Trash, and its saved library metadata is
 removed. The Workshop page stays open and offers downloading again once the library
@@ -119,8 +132,9 @@ which searches the words as typed; a sort, a filter, another list or a reopened 
 then keeps them as typed until the text changes (the Workshop store keeps that choice, not
 the panel window). Open on Steam opens the English search. Turning the switch off applies
 from the next search: the one on show keeps its line, whose **Search “…” instead** still
-works, and a list the Workshop opens or reads again by itself (another list, Back, a Steam
-sign-in) is searched as typed.
+works, and a list the Workshop opens or reads again by itself (another list, Back to a list
+it reads again, a Steam sign-in) is searched as typed; Back to a list it kept shows that list
+as it was, line included.
 
 The language is read on the device (`WorkshopSearchLanguage`): kana makes a search
 Japanese and Hangul Korean; Han characters alone are Japanese only when Apple's language
@@ -252,9 +266,19 @@ A segmented control leading Discover's header chooses what it lists: **Wallpaper
 column it becomes one menu; the arrow keys move between the segments, and Space or
 Return chooses one. An author's wallpapers and a
 collection's items are opened from a tile instead: no segment is current, and the
-search field gives way to a back button and what is on show; back returns to the
-list, page 1, they were opened from (`WorkshopStore.open`, `back` and
-`sourceHistory`). Choosing a segment starts a new history. A list that fails to open
+search field gives way to a back button and what is on show. Back returns to the
+list they were opened from as it was left (`WorkshopStore.open`, `back` and
+`sourceHistory`): its tiles, page, search, sort and filters, the selected tile and the
+grid's scroll position come back at once, from the pages it read before, without
+asking Steam for them again, and paging it is served from those pages too. The way
+back is kept in memory only, at most `WorkshopStore.maxHistory` (10) lists deep, the
+oldest let go first. A list is read again from its first page with its search, at
+the top of the grid, when it had not arrived when it was left (Back returns to the
+search still on its way, not to the tiles it was replacing), when a Steam Community
+sign-in or sign-out made its pages stale (Steam lists nearly every source differently
+for each account), and for **Your subscriptions** once a subscribe or unsubscribe has
+changed it. Refresh reads the list on show afresh, as always. Choosing a
+segment starts a new history. A list that fails to open
 empties the grid rather than leaving the list it was to replace on show under its
 segment, where Next would page that other list; its error offers **Try again** for the
 list that failed.
@@ -279,7 +303,22 @@ a list, not a download: its tile says Collection and has no download ring,
 double-clicking it or **Open collection** in its details opens it, and the
 panel's `requestDownload` refuses it. Opening one asks Steam's public
 `ISteamRemoteStorage/GetCollectionDetails` for its items in the collection's own
-order, then shows them 30 at a time through the details endpoint.
+order. Discover keeps these IDs with the collection's cached pages. Paging and
+next-page prefetch share the same list and request item details 30 at a time.
+If Steam fails to return the list during a page change, the selected page shows
+that failure. Retry fetches the list again for that page.
+Back restores the list with its pages. Refresh reads the collection again so
+changes to its membership or order appear. Closing the panel releases the lists
+for both the current collection and those in Back history.
+
+While viewing an
+opened collection, the header bar offers **Download missing**
+(`WorkshopStore.missingCollectionItems`), which drops wallpapers already in the
+library, nested collections and Application items, and queues the rest through the
+same download pipeline and rate-limit handling as Subscriptions. Right-clicking any
+Discover tile opens a context menu with the tile's primary action (open collection,
+apply or download), **Subscribe/Unsubscribe on Steam** when signed in, **More by
+this author**, **View on Steam Workshop** and **Copy link**.
 
 Collections rarely carry tags, and an age rating is a tag. So while Questionable
 or Mature is unticked, a collection is shown only when it has a wallpaper among
@@ -313,9 +352,18 @@ in. A profile that is private or has nothing to show is simply empty. An install
 Workshop wallpaper's **More actions** menu offers **More by this author** too: the
 library keeps no author, so unless Discover still holds the item, its details are read
 from the public details endpoint first, and Discover then opens on the author's list
-with Back returning to the list it showed.
+with Back returning to the list it showed as it was left, its grid where it was.
 
 ### Subscriptions
+
+Public Workshop lists can be browsed anonymously. When signed out, the link above the
+results lets you sign in to browse with your Steam content preferences. **Settings →
+Library & Steam → Steam Workshop account** manages the same browsing session without
+changing the account used for downloads, showing the browsing account's cached Steam
+Community persona name (`SteamWebSession.personaName`, persisted in the keychain and
+refreshed asynchronously when absent, falling back to **Signed in to Steam** if
+unavailable) alongside the separation note; the **Wallpaper library** row above it
+also links directly to **Settings → Storage** (**Change in Storage…**).
 
 Steam shows an account's subscriptions only to that account, so **Your
 subscriptions** needs a Steam Community sign-in. This is a different sign-in from
@@ -323,14 +371,22 @@ SteamCMD's (see [Steam sign-in](#steam-sign-in)), and the app never sees the
 password: **Sign in to Steam…** opens Steam's own sign-in page in a window
 (`WebSignInWindowController` with its `.steam` site, the same one pixiv uses; a page
 that does not load is replaced by its reason and **Retry**, see
-[pixiv](pixiv.md#signing-in-and-r-18-works)) and
+[pixiv](pixiv.md#signing-in-and-r-18-works)). The window shows no address, so the page
+itself stays on `steamcommunity.com`, `login.steampowered.com`, `help.steampowered.com`
+and `store.steampowered.com` over HTTPS (`WebSignInSite.pageHosts`): a link, a redirect
+or a popup to anywhere else goes nowhere, while frames inside the page, such as
+reCAPTCHA's, may load any HTTPS site. It
 takes the `steamLoginSecure` cookie Steam sets, and with it the
 `steamRefresh_steam` renewal token Steam sets on `login.steampowered.com` when the page
 set one for the same account. The session (`WorkshopStore.steamWebSession`) is kept in
 the login keychain as one generic password (`KeychainSteamWebSessionStore`, service
 `app.wallpapermachine.steam-community`), read once at launch off the main thread, so
 the sign-in survives quitting; **Sign out of Steam**, or Steam ending the session,
-removes it. The cookie is sent only to `steamcommunity.com` over HTTPS (a redirect
+removes it. The keychain refuses to delete an item another build saved but lets its
+data change, so such a session is emptied instead (`KeychainGenericPassword.remove`,
+as for the [QR sign-in](#steam-sign-in)); only when the keychain refuses that too does
+**Sign out of Steam** say it could not log out, with the account and its list still
+signed in. The cookie is sent only to `steamcommunity.com` over HTTPS (a redirect
 anywhere else goes without it, `WorkshopService.redirected`), to read the subscriptions
 list (the author page with `browsefilter=mysubscriptions`), and with every other
 Steam Community page the Workshop reads: search, collections and authors' pages.
@@ -343,13 +399,16 @@ its first page (`WorkshopStore.signInToSteamWeb`, `signOutOfSteamWeb`); the deta
 
 The cookie's own token lasts about a day; the renewal token lasts months. Before a
 read with the session, a cookie whose token has run out (its JWT `exp`, read without
-checking the signature, within two minutes) is traded for a new one through
-`IAuthenticationService/GenerateAccessTokenForApp` on `api.steampowered.com`
-(`WorkshopService.renew`): the renewal token goes there alone, in a POST body, and the
-request follows no redirect. Concurrent readers wait for one renewal, and the new
-cookie is saved. Steam refusing the token (an empty `response`) ends the session like
-its sign-in page does; a public list being read then is read anonymously instead of
-failing. A session without a renewal token is used until Steam ends it.
+checking the signature, within two minutes) is traded for a new one the way Steam's
+own sign-in page renews a browser session (`WorkshopService.renew`): the
+`steamRefresh_steam` cookie goes to `login.steampowered.com/jwt/ajaxrefresh` alone,
+following no redirect, and the one-time transfer fields it answers go to
+`steamcommunity.com/login/settoken` to set a fresh `steamLoginSecure` cookie (keeping
+a rotated `steamRefresh_steam` cookie when Steam sets one). Concurrent readers wait
+for one renewal, and the new cookie is saved. Steam refusing either step ends the
+session like its sign-in page does; a public list being read then, or whose held
+session Steam refuses directly, is read anonymously instead of failing. A session
+without a renewal token is used until Steam ends it.
 The SteamCMD sign-in cannot be reused here: SteamCMD keeps its own machine-bound
 client token, which the app does not read.
 
@@ -361,10 +420,11 @@ read is reported as unreadable instead of being shown as an empty list. So is an
 empty, truncated or unrecognized response: zero entries need an explicit zero count,
 a page beyond the end, or Steam's empty-list message. A failed refresh keeps the
 last loaded tiles, count and subscription marks and offers retry. Without a
-session, or when Steam answers with its sign-in page or an explicitly anonymous
-personal-list page instead, the session is
-forgotten and the grid is emptied, so the panel offers **Sign in to Steam…** and
-says it is separate from SteamCMD's sign-in.
+session, or when Steam redirects to `/login` or answers with its sign-in page (classic
+or SSR, in any language) or an explicitly anonymous personal-list page (`g_steamID =
+false` or SSR `UserConfig.logged_in == false`) instead, the session is
+forgotten and any personal list on show is emptied, so the panel offers **Sign in to
+Steam…** and says it is separate from SteamCMD's sign-in.
 
 Signed in, the line above the grid says so, counts the subscriptions, and leads
 with **Download the ones not in your library** as the list's main action beside
@@ -373,9 +433,9 @@ with **Download the ones not in your library** as the list's main action beside
 most 1,000 pages of 30), drops what is installed, collections and Application
 items, and queues the rest as ordinary downloads, which need SteamCMD's own
 sign-in as any download does. The
-welcome guide's **Import my subscriptions** and its one-time offer to existing users
+one-time offer **Import my subscriptions**
 ([first run](first-run.md#star-prompt-the-performance-data-question-and-the-subscriptions-offer))
-do the same, signing in first when needed.
+does the same, signing in first when needed.
 
 Signed in, the Workshop changes the account's subscriptions on Steam too. The inspector
 of an item that is not a collection offers **Subscribe on Steam** or **Unsubscribe on
@@ -412,26 +472,33 @@ there are, and its order menu offers Steam's four orders, **Date favorited** (St
 **Alphabetical**, **Date updated** and **Date created** (`WorkshopFavoritesOrder`, Steam's
 `sortmethod` values `subscriptiondate`, `alpha`, `lastupdated` and `creationorder`, read off
 Steam's own favorites page). Choosing one lists the favorites again from page 1; the order is
-kept for the rest of the app's run. Nothing is favorited or unfavorited on Steam from here, and
-the list offers no bulk download. A signed-in subscriptions page was not available to check its
-sort menu, so Your subscriptions keeps its own order.
+kept for the rest of the app's run. **Download missing** in the favorites bar reads
+every page of favorites (`WorkshopStore.missingFavorites`), drops wallpapers already
+in the library, collections and Application items, and queues the rest just like
+Subscriptions. Nothing is favorited or unfavorited on Steam from here. A signed-in
+subscriptions page was not available to check its sort menu, so Your subscriptions
+keeps its own order.
 
 ### Comments
 
 The inspector of an item that is not a collection and whose author's SteamID is known
 shows its newest ten comments, read-only, from Steam's public comment thread
 (`steamcommunity.com/comment/PublishedFile_Public/render/<author>/<item>/`, no sign-in and
-no cookie), when the inspector shows the item, with how many there are in all and
-**Read all comments on Steam**, which opens the item's page. Each comment is the
-author's name, how long ago it was posted and its text, read as plain text from the
-thread's HTML (`WorkshopService.decodeComments`): markup dropped, `<br>` kept as a line
-break, entities decoded. All of it is Steam's text, shown verbatim. Posting is not
-offered. A thread that cannot be read says so in place of the comments. Like
-subscribing, this was pinned against fixtures, not tried against live Steam.
+no cookie), when the inspector shows the item, with how many there are in all, **Load more
+comments** while older comments remain on the thread, and **Read all comments on Steam**,
+which opens the item's page. Paging advances Steam's `start` parameter, deduplicates
+comments that shifted across page boundaries, and stops once no more comments remain. Each
+comment is the author's name, how long ago it was posted and its text, read as plain text
+from the thread's HTML (`WorkshopService.decodeComments`): markup dropped, `<br>` kept as a
+line break, entities decoded. All of it is Steam's text, shown verbatim. Posting is not
+offered. A thread or page that cannot be read shows the error with **Try again** in place
+(keeping already-loaded comments when a later page fails). Like subscribing, this was
+pinned against fixtures, not tried against live Steam.
 
 ## One decision per download
 
-Double-click a Discover tile, or choose **Download** in the inspector, once. With
+Double-click a Discover tile (or press `Command`-`Return` on a focused one), or choose
+**Download** in the inspector, once. With
 SteamCMD installed and a saved Steam sign-in, nothing else opens: the download
 starts and its tile reports it. A dialog appears only for what the download
 cannot do alone — installing SteamCMD, the first Steam account name, consent for
@@ -461,19 +528,21 @@ Wallpaper Engine's own library does:
 | Spinning arc | Signing in, requesting the item, or transferring before any bytes can be measured | Cancel |
 | Dimmed download arrow | Waiting for the download ahead of it to finish | Remove from the queue |
 | Pulsing shield | Steam or setup needs you | Open the dialog |
-| Play mark | Paused, including work restored after relaunch | Resume download |
+| Dimmed arrow down to a line | Paused, including work restored after relaunch | Resume download |
 | Retry mark | Failed or cancelled | Try again |
-| Small check in the corner | Already in your library | — |
+| The Library tab's grid symbol in the corner | Already in your library | — |
 
 Before any bytes move, the sweeping ring names the current SteamCMD step inside
 it (Preparing, Connecting, Updating, Signing in, Requesting) from the job's
 `phase`; a transfer without a percentage yet shows its speed instead, and after
 the last byte the full ring reads Finishing while the files are validated and
 imported. The full status sentence stays in the tooltip, the inspector and the
-downloads list.
+downloads list. A ring whose click cancels or removes the download swaps its centre for a
+cross while the pointer is over it or while its tile has keyboard focus, as pixiv's ring does
+(`TileDownloadState.showsClose`).
 
-Double-clicking a tile that is already in the library applies it, as on the
-Installed page.
+Double-clicking a tile that is already in the library, or `Command`-`Return` on it,
+applies it, as on the Installed page; its inspector has **Apply wallpaper** too.
 
 ### Transfer progress
 
@@ -516,8 +585,9 @@ when every running job has an estimate. The shared scene resources use SteamCMD'
 own byte counters for the same estimate.
 
 Downloads never subscribe on Steam, and a download applies nothing unless you
-chose [Download and apply](#download-and-apply). Otherwise use **Show in
-library**, then Apply — see [Control panel](control-panel.md#selection-versus-apply).
+chose [Download and apply](#download-and-apply). Otherwise use **Apply wallpaper** in
+its inspector once it is in the library, or **Show in library**, then Apply — see
+[Control panel](control-panel.md#selection-versus-apply).
 
 ### Download and apply
 
@@ -709,7 +779,10 @@ Singapore proxy exit got 35 and Valve's Singapore caches), so a Mac set to a Chi
 time zone abroad, or one whose proxy carries Steam's traffic, downloads exactly as
 before. Elsewhere the config is not touched. The implementation is
 `App/Services/Steam/SteamCMDDownloadRegion.swift`, called from
-`WorkshopDownloader.run`.
+`WorkshopDownloader.run`. Downloads on the [QR sign-in](#signing-in-with-a-qr-code)
+get the same hint without a config: `SteamCMConnection` lists connection servers for
+the mainland cell and puts it in the logon (`cell_id`), and the content servers then
+come from the cell Steam answers with, narrowed or, from abroad, replaced.
 
 Where a site is reachable only through a proxy, a request that goes direct usually
 fails before the site answers: the network resets or drops the TLS handshake, which
@@ -755,11 +828,21 @@ work.
   (`sessionConflictDetected`). A session Steam ends while no sibling is running is
   reported as an ordinary failure with a retry. Settings says when the queue is
   running one at a time.
+- **Sign-in limit.** When Steam refuses a sign-in because too many were tried
+  (SteamCMD's "Rate Limit Exceeded", or EResult 84 for a QR sign-in), every job
+  still waiting is paused instead of starting a sign-in of its own, which Steam
+  would refuse as well and which keeps the limit in place
+  (`WorkshopDownloadManager.settleRateLimit`). Downloads already running finish on
+  their own. The job that met the limit says so; once Steam's limit has passed,
+  **Resume download** starts a paused row again, and **Download the ones not in
+  your library** on the Subscriptions page asks for all of them at once. The paused
+  jobs are saved with the queue like any other.
 - **Order.** Waiting jobs start in the order they were asked for. **Download next** on a
-  waiting row moves that job to the front of the line, ahead of every other waiting job and
-  behind those that run, so it takes the next free slot; it is offered only when another
-  waiting job is ahead of it (`WorkshopDownloadManager.prioritize`). The order is saved with
-  the queue (`queue.json`) and outlives a relaunch.
+  waiting row moves that job to the front of its line, ahead of every other waiting job and
+  behind those that run, so it takes the next free slot; it works for both Steam jobs
+  (`WorkshopDownloadManager.prioritize`) and pixiv saves (`PixivDownloadQueue.prioritize`)
+  whenever another waiting job in that queue is ahead of it. The order is saved with
+  each queue (`queue.json`) and outlives a relaunch.
 - **Retry failed.** Once two or more downloads stopped with a failure or were cancelled, the
   footer offers **Retry failed (N)**, which tries each again in list order, Steam's and
   pixiv's alike, exactly as its own **Try again** would: partial content is reused where it
@@ -792,8 +875,8 @@ work.
 - **Menu bar.** While downloads run, the menu bar menu has a line right under **Control
   Panel**: **Downloads: 2 in progress, 40%**, or **Downloads: 2 in progress** when a figure
   cannot be given. It counts the downloads that are moving or waiting for a slot or a
-  sign-in (`WorkshopDownloadManager.inProgressTransfers`): a paused job, a finished,
-  failed or cancelled one and the sign-in that downloads nothing are left out, and so is
+  sign-in (`WorkshopDownloadManager.inProgressTransfers`): a paused job and a finished,
+  failed or cancelled one are left out, and so is
   a job that is pausing, which still holds its slot until its session closes. The percent
   is the share of the bytes all of them expect that has arrived, so a large download
   weighs more than a small one (the downloads button averages each job's own percentage
@@ -809,7 +892,9 @@ work.
   dialog seeds the account per request, so switching requests cannot submit
   another one's sign-in. A submitted secret is cleared from the field immediately
   and is not retained by the panel. **Change account** cancels that job and hands
-  the same intent back at the sign-in step.
+  the same intent back at the sign-in step. A job on the QR sign-in does not offer it
+  (`DownloadRow.signsInWithQRCode`): its account is the QR sign-in's, changed by
+  logging out in Settings.
 - **Dialog stages.** The account stage is just the **Steam account name** field,
   the keep-signed-in checkbox and a note that the password and Steam Guard come
   next; a password prompt is the same without the checkbox. Steam Guard stages are
@@ -835,6 +920,14 @@ work.
   manifests. Resuming a scene asks for shared-resource consent again when those
   assets are missing and no shared-resource job is running. Cancelling discards
   this job's partial data; removing a waiting request prevents it from starting.
+  The popover header also offers dynamic batch controls across both Steam and pixiv
+  queues without crowding the footer: **Resume all (N)** when paused requests or
+  jobs exist, **Pause all** when active or waiting jobs exist (pausing waiting jobs
+  first so active slots closing never promote another job), and **Cancel queued**
+  when waiting jobs exist (asking for confirmation and leaving active transfers
+  running). Beside the popover title, the library volume's available disk space is
+  measured asynchronously when the popover opens and cached so view rendering and
+  progress ticks never touch the filesystem.
 - **Persistence.** Pending, paused and failed jobs keep their order in
   `Downloads/Workshop/queue.json` beside the library (`ClientPaths.storageURL`, the
   app support directory unless the [library was moved](library-location.md));
@@ -914,38 +1007,17 @@ the panel.
 
 ## Steam sign-in
 
-The first-run guide explains that downloads require a Steam account that owns
-Wallpaper Engine, with registration and store links ([first-run
-guide](first-run.md#first-run)); the download dialog only asks for what the
-current download still needs.
-
-The guide can also sign in ahead of any download. `WorkshopStore.requestSignIn`
-retains a `WorkshopDownloadRequest` with id `WorkshopStore.signInRequestID`
-(`steam-sign-in`) that climbs the same ladder as a download — SteamCMD setup, then
-the account — and never the shared-resources stage, then runs
-`WorkshopDownloader.signIn`: a private SteamCMD session with `+login <account>
-+licenses_for_app 431960 +quit` and no download command (`isSigningInOnly`).
-Steam's password and Steam Guard prompts arrive on the job exactly as for a
-download and are answered through `submitDownloadInput`; with **Keep me signed in** the
-accepted session is saved the same way, so the next download starts silently. The
-job takes a queue slot like any other (`WorkshopDownloadManager.signIn`, at most
-one at a time), succeeds only once Steam confirms the sign-in before quitting, and
-reports "Steam sign-in" as its title; the page hides it from the downloads list
-once it has finished.
-
-After authentication, `licenses_for_app` checks the account's active Wallpaper
-Engine license in that same session (the command is also recommended by [Valve
-support](https://github.com/ValveSoftware/steam-for-linux/issues/6218)). An active
-license listing app 431960 confirms ownership; an explicit `No active license
-found for appID 431960` response reports no ownership. Missing or unrecognized
-output stays **unconfirmed**, never a missing purchase. The guide shows a purchase
-link for a non-owner and explains that Pixiv downloads, Workshop browsing, and
-viewing existing Wallpaper Engine wallpapers remain available. Both non-owners
-and unconfirmed accounts can continue setup or **Check ownership again**,
-including after purchasing. Ownership is scoped to the current sign-in job, not
-persisted with credentials; a saved account from a previous launch can be checked
-again. Steam still authorizes each actual download, so this advisory check cannot
-bypass or permanently deny it.
+The first-run guide asks for no Steam account: Steam is asked for at the first
+download, in the download dialog, which only asks for what the current download still
+needs. While no Steam account is signed in on this Mac, its setup and account stages
+start by saying that downloading from Steam needs a Steam account that owns Wallpaper
+Engine, with **Create a Steam account** and **Buy Wallpaper Engine**
+(`DownloadsModel.showsAccountRequirement`); the guide's Tips page says the same, and
+offers the same links by the same rule ([first-run guide](first-run.md#first-run)). Both
+links wear the external-link symbol, since they open Steam in the browser. Settings →
+Library & Steam can sign in before any download. A SteamCMD sign-in happens only as part
+of a download: Steam's password and Steam Guard prompts arrive on the job and are answered
+through `submitDownloadInput`.
 
 **Keep me signed in on this Mac** is enabled by default for Workshop downloads and
 for scene-asset installation. After a successful authentication the app preserves
@@ -976,11 +1048,13 @@ authentication is not guaranteed.
 Authentication state is preserved even when an already-authenticated download
 fails or is cancelled, and a failed authentication does not replace a previously
 saved account. SteamCMD's invalid-cache warning can fall back to a password
-prompt; a terminal cached-credential rejection clears the stale cache before an
-explicit retry. Every download still uses private temporary staging, and the child
-process is stopped before that staging is removed.
+prompt. If Steam reports `ERROR (Access Denied)` on the login line while using
+cached credentials, the app clears the matching saved session and offers a fresh
+sign-in on retry. A newer session saved by another download is preserved. Every download
+still uses private temporary staging, and the child process is stopped before that
+staging is removed.
 
-The sign-in dialog and the welcome guide's Steam page show step-by-step Steam
+The sign-in dialog shows step-by-step Steam
 Guard help for whichever method Steam asked for (mobile approval, authenticator
 code or emailed code), in every shipped language; the download stays open and
 continues after verification. The help never suggests disabling Steam Guard or
@@ -989,6 +1063,124 @@ sharing passwords, verification codes or recovery codes. Valve's
 describe the supported methods, and
 [email-code help](https://help.steampowered.com/en/wizard/HelpWithSteamGuardCode)
 covers delivery delays.
+
+## Signing in with a QR code
+
+Downloads can also run without SteamCMD and without a password. **Sign in with a QR
+code** (in the download dialog's SteamCMD and account stages, and in Settings →
+Library & Steam while no account is signed in) shows a code that the person scans
+with the Steam mobile app (Steam Guard → Scan a QR code) and approves there; the
+app never sees a password or a Steam Guard code. The sign-in uses Steam's own
+authentication service over HTTPS (`IAuthenticationService/BeginAuthSessionViaQR`
+and `PollAuthSessionStatus`, `SteamQRSignIn`), asking for a token issued for the
+Steam client (`platform_type` 1). Steam renews the code while it waits; the
+section shows the newest one, says when the phone has scanned it, and offers
+**Show a new code** once a code expires. Its buttons go through the panel's actions
+(`PanelController.startSteamQRSignIn`, `cancelSteamQRSignIn`), and closing the
+download dialog or the Settings popover stops a code that was not approved, so
+nothing signs in once no code is on screen: an approval already on its way back when
+the code closes is dropped, not saved. A failed code is kept as its reason (expired,
+Steam unreachable, failed) and worded when the section shows it, so the message
+follows the panel's language.
+With a SteamCMD sign-in already saved, Settings shows that account and **Log out…**
+instead of the QR button, and new downloads normally start through SteamCMD. To
+switch before a failure, log out first.
+
+After a SteamCMD connection or sign-in failure, **Try again** opens the download's
+account choice instead of immediately repeating the failed sign-in. The account
+name stays available to correct, and **Sign in with a QR code** offers the native
+Steam client without requiring the saved SteamCMD session to be removed. Approving
+the QR code resumes the waiting request; an already-approved QR sign-in serves the
+retry directly. **Continue** still retries SteamCMD for people who prefer their
+password. Shared scene resources still require consent, and failures after Steam
+accepted the sign-in keep the normal transfer retry behavior.
+
+A successful Steam Community website login does not verify the separate SteamCMD
+connection or its cached credentials. QR sign-in uses a different authentication
+path, but still requires network access to Steam and an account with access to the
+requested content. If it also fails, export a diagnostics report from Settings;
+a connection timeout alone does not establish that the password is wrong.
+
+The approved refresh token is kept in the login keychain as one generic password
+(`KeychainSteamClientTokenStore`, service `app.wallpapermachine.steam-client`),
+beside the Steam Community sign-in and kept the same way; it is never logged or
+written anywhere else. A launch restores it off the main thread
+(`WorkshopStore.restoreSteamQRSignIn`), and an expired one is removed instead; a
+sign-out, a new sign-in or a QR code started while the keychain answers wins over
+what it read.
+Settings shows the account as signed in, and **Log out…** removes the token as
+well as any saved SteamCMD sign-in. The keychain refuses to delete an item another
+build saved but lets its data change, so such a token is emptied instead, which a
+launch restores as no sign-in; only when the keychain refuses that too does the action
+say it could not log out, with the account still signed in. A token Steam refused at
+logon is removed the same way. Steam lists the Mac (named
+"WallpaperMachine on <Mac name>") under the account's authorized devices, where it
+can be revoked from any other device.
+
+While the QR sign-in exists, every Workshop and shared-resources request skips the
+SteamCMD and account stages (`WorkshopStore.stage(for:)`) and runs through
+`NativeWorkshopDownloader` instead of SteamCMD. The prerequisite observer tracks the QR
+sign-in, so a request waiting at those stages starts as soon as it completes, from
+the dialog or from Settings; a QR sign-in also clears the mark of a request the queue
+refused for the account it named (`WorkshopStore.steamQRSignInChanged`), which then
+goes again, and stays refused if the queue refuses it once more. A request refused
+while the QR sign-in exists shows the account stage as **Signed in as …** with
+**Continue** instead of SteamCMD's account form. A partial SteamCMD download kept for the item is
+discarded once the native worker has taken the item in the queue; a native job the
+queue refuses leaves it for SteamCMD. The native worker sits in the same queue,
+behind the same `WorkshopDownloadWorker` protocol, so tiles, rows, pausing,
+cancelling and **Download next** behave as for SteamCMD. It lays an item out
+exactly as SteamCMD does (`<staging>/steamapps/workshop/content/431960/<id>`, in a
+claimed `.WallpaperMachine-workshop-` staging folder on the library's volume), so
+the import, preset bases and update replacement are the same code. Without it,
+nothing changes: SteamCMD, the account form and the password prompts work as above.
+
+Every native job shares one logged-on connection (`SteamNativeSession`), so a batch
+signs in once and Steam's one-session-per-account limit never ends a sibling; the
+connection closes a minute after the last job, and one that dropped is closed before
+another opens. The app's client (`App/Services/Steam/`) logs on to a Steam
+connection manager over WebSocket with the token (`SteamCMConnection`); a listed
+server that does not answer a ping within ten seconds is passed over for the next
+one (up to three). A logon that fails in any way closes its socket, and a request
+that is paused or cancelled stops waiting at once instead of at its 30-second
+timeout. The logon runs in a task of its own that every waiting job shares, so a job
+paused or cancelled while it signs in stops waiting at once and the logon goes on for
+the others; one overtaken by a sign-out, a new sign-in or the idle disconnect closes
+its connection when it answers instead of adopting it. The client asks the
+connection manager for the item's details, then the depot key (first, so that an
+account without Wallpaper Engine learns it before anything is fetched) and the
+manifest request code, and fetches the manifest and chunks from Steam's
+content servers over HTTPS only: a server that lists no HTTPS support is skipped,
+and one that answers after another failed is tried first from then on
+(`SteamContentClient`). An item must belong to Wallpaper Engine (app 431960), since
+a preset's base comes from an author-written file. Before anything is written, the
+manifest's exact size must fit on the library's disk with the same allowance a
+SteamCMD download gets (`WorkshopDownloader.requiredFreeBytes`); otherwise the job
+fails with the same "Not enough free disk space" message. Chunks are fetched six at a time,
+decrypted (AES-256, `SteamDepotCrypto`), unpacked by the Rust bridge
+(`decompress_steam_content`: zstd, LZMA or zip, with their CRC checked) and checked
+against their SHA-1 before they are written; a file path from a manifest that would
+leave the download folder fails the download. The shared scene resources read the
+current public manifest of depot 431961 from the app's product info (PICS) and
+install its `assets` folder like SteamCMD's.
+
+A token Steam refuses at logon (invalid, expired or revoked) is removed from the
+keychain, and the job fails with "Steam no longer accepts this QR sign-in"; the next
+request falls back to SteamCMD unless the person scans a new code. Steam hands a
+depot key only to an account that owns Wallpaper Engine, so a key refused as
+AccessDenied, InsufficientPrivilege or Blocked reports the account as not owning it
+(`NativeWorkshopDownloader.meansNotOwned`); a plain Fail, or a reply without a
+result, proves nothing and reads as the content servers failing. Other failures read as one
+of a few phrases in the person's language: Steam unreachable (no answer at all),
+sign-ins limited (a logon refused for its rate), sign-in failed (any other logon
+refusal), session ended (Steam logged the session off, as when the account signs in
+elsewhere), item not offered (its details refused), content servers failed (a
+manifest code, the product info or another key refusal, or the servers themselves)
+and content did not match, with the technical detail in the log and the failure log
+(`NativeWorkshopDownloader.message(for:)`). Native jobs keep no partial download: a
+paused or interrupted one fetches the item again when it resumes. **Try again**,
+**Retry failed** and a tile's retry ring count the QR sign-in as ready, as they count
+an installed SteamCMD (`PanelController.steamDownloadsReady`).
 
 ## Prompt and retry handling
 
@@ -1015,8 +1207,9 @@ when Steam asks: rejected requests are never reused, approval is never bypassed,
 and authentication retries are automatic only once, after a sign-in that ended
 for no reason Steam gave brought in a different SteamCMD
 ([Keeping SteamCMD current](#keeping-steamcmd-current)); Steam then asks again as
-for any new sign-in. If Steam reports rate limiting,
-wait before retrying. Workshop content-access errors are a separate failure and
+for any new sign-in. If Steam reports rate limiting, the downloads still waiting
+are paused ([Sign-in limit](#the-download-queue)); wait before resuming or
+retrying. Workshop content-access errors are a separate failure and
 offer no authentication retry.
 
 **Dropped connections.** Once Steam has accepted the sign-in, a Workshop item or
@@ -1030,15 +1223,18 @@ repeat can cost the whole five minutes again; a download whose connection gives 
 sign of life therefore fails after about ten minutes, and the three retries are for
 drops that Steam reports. The retry is a new SteamCMD launch in the same
 private staging, so Steam resumes from its partial manifests and the saved sign-in
-is still there: no password or Steam Guard prompt appears. The count starts over
-for a preset's base wallpaper. Pause and cancel work during the wait as at any
+is still there: no password or Steam Guard prompt appears. When the requested
+item already has staged download or content files, including a restored checkpoint,
+the command includes `validate` so Steam checks and reuses those files rather than
+starting that item as a fresh download. Fresh items do not request that extra pass.
+The count starts over for a preset's base wallpaper. Pause and cancel work during the wait as at any
 other time. Once the retries are spent, the download fails with **Try again** and
 keeps what was downloaded; a reported drop says the connection dropped, where it
 used to be reported with the purchase requirement below. Nothing the user has
 to decide is retried: rejected passwords or Steam Guard, rate limits, access
 denied, a session ended by a sign-in elsewhere, a rejected saved sign-in, a
 generic or unrecognised failure (a removed or private item fails at once), a
-sign-in-only run, a failure or silence before Steam accepted the first sign-in,
+failure or silence before Steam accepted the first sign-in,
 and SteamCMD exiting without confirming the download. Real SteamCMD output for a
 dropped connection has been checked only against a scripted stand-in.
 
@@ -1056,9 +1252,16 @@ away, since it compares wall-clock dates (from the code; not observed on a real
 sleep). The 45 seconds is a guess that leaves Wi-Fi time to rejoin; it has not
 been measured on a real sleep.
 
+SteamCMD's native `ERROR! Timeout downloading item <id>` output also enters the
+bounded transfer-retry path, including when it is joined to the preceding
+`Downloading item` line or followed immediately by `Unloading Steam API...`
+without a newline. This Workshop command timeout is separate from the app's
+inactivity limit; it must not be mistaken for an unexplained exit or a request
+to buy Wallpaper Engine or approve Steam Guard again.
+
 Parenthesized SteamCMD failures distinguish explicit credential rejection, Steam
 Guard, connection/service failures and rate limits, including compact result names
-such as `ServiceUnavailable` and `RateLimitExceeded`. A download failure line is
+such as `ServiceUnavailable` and `RateLimitExceeded`. A parenthesized download failure line is
 judged only once it is whole, because its reason comes last and decides whether
 the connection or the purchase is blamed: a read that ends at `failed` or inside
 the parentheses waits for the rest, and output that ends without a newline is
@@ -1086,8 +1289,9 @@ optional extra validation pass. These choices reduce local disk work; network
 throughput still depends on Steam and your connection. Manual file imports remain
 non-destructive copies.
 
-A download interrupted by a crash leaves staging behind. The app reclaims only
-staging directories it can prove nothing is writing to.
+A download interrupted by a crash leaves staging behind. The app checks only
+directories named `.WallpaperMachine-workshop-<UUID>` and reclaims them only
+when unclaimed and quiet. A renamed backup with an added suffix is left alone.
 
 **Free space.** Before SteamCMD starts, the downloader checks that the disk holding
 the library can take the download, so one that cannot fit fails at once instead of
@@ -1108,7 +1312,7 @@ depot is about 800 MB on disk): a lower bound meant to block only a clearly full
 disk. Their depot download cannot resume, so nothing staged counts against it. When the disk is short
 the download fails with a message naming what it needs and what is available; its
 partial data is kept and **Try again** checks again. Nothing blocks a download
-whose size Steam does not list, a sign-in-only run, or a disk whose free space
+whose size Steam does not list, or a disk whose free space
 cannot be read. A preset's base wallpaper is checked before its pass at the size
 Steam lists for it ([Workshop presets](#workshop-presets)), and
 parallel jobs are checked one by one, not added together, so a bulk **Download the
@@ -1171,13 +1375,28 @@ own, which then has to be updated first.
 
 It checks at most once a day on its own, after the library loads and from the same
 six-hourly loop as app updates, unless **Settings → Library & Steam → Workshop
-updates → Check once a day** is off; **Check Now** checks at once. The result is
+updates → Check once a day** is off; **Check Now** checks at once. While updates are
+available, the same group offers **Update All (N)** to queue them directly and **View in
+Installed** to open Installed filtered to **Update available**. The result is
 kept across launches, and a failed check keeps what was known and says why beneath
 the row.
 
+Every installed item's returned details are also cached, including items without
+an update, so Installed can show their full tags and resolution tag offline
+([inspector details](control-panel.md#selection-versus-apply)). Selecting an
+installed item with missing or day-old details can read them separately; that
+read does not mark an update or change when an update check is due. Downloads
+save their details too, including when automatic checks are off. A delayed read
+cannot overwrite a newer download or restore an item that was deleted.
+
 An installed wallpaper with an update wears a download mark on its tile, matches
 **Show only → Update available** in Installed's filters, and says in its details
-when its author changed it, with **Update**. Installed's summary offers **Update N
+when its author changed it, with **Update**, **Skip this update**, and **View change
+notes** (opening the item's Steam Workshop changelog through `ExternalLink`).
+**Skip this update** (`WorkshopUpdateStore.dismissUpdate(for:remoteUpdated:)`)
+records the remote revision's timestamp so that version stays hidden across
+launches until the author publishes a newer update; updating the wallpaper manually
+or removing it from the library clears the skipped revision automatically. Installed's summary offers **Update N
 wallpapers** while any have updates. An update is an ordinary Workshop download
 (same queue, sign-in and prerequisites); once it has arrived whole, the importer
 swaps the new folder in and the old one out in one step (`renamex_np` with

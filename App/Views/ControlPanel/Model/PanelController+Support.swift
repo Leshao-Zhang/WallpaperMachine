@@ -6,8 +6,8 @@ enum SupportPromptChoice: Sendable {
   case dismiss
   /// Star the repository on GitHub (the support and star prompts).
   case star
-  /// The supporter pricing page, in Chinese for a Chinese interface (the support prompt).
-  case supporter
+  /// **Sponsor on Open Collective**: MMFoundation's Open Collective (the support prompt).
+  case sponsor
   /// Turn on **Send performance data** (the performance data question).
   case enableTelemetry
   /// **Import my subscriptions** (the subscriptions offer).
@@ -62,17 +62,20 @@ struct BatteryQuestionFacts: Equatable {
 ///
 /// Whether a prompt may appear, and which, is the store's (`SupportPromptStore`: the performance
 /// data question, the battery question, the offer to import the Steam subscriptions, the support
-/// offer after a downloaded wallpaper is applied, the later star request, the still later Discord
-/// invitation, one a day).
+/// offer a day after a downloaded wallpaper is applied, the later star request, the still later
+/// Discord invitation, one a day).
 /// Whether it is on screen is the panel's: a hidden or minimised panel must not report
 /// one, because showing it spends it.
 extension PanelController {
   /// The prompt the store names now, whether or not anyone can see the panel. Without a telemetry
-  /// service there is nothing to offer, so the performance data question never comes up.
+  /// service there is nothing to offer, so the performance data question never comes up. The
+  /// support offer reads when the window was shown, so it waits for the window to be opened or
+  /// shown again rather than coming up in the middle of something.
   var duePrompt: SupportPromptStore.Prompt? {
     store.supportPrompt?.pendingPrompt(
       welcomeSeen: welcomeSeen, telemetryOn: store.telemetry?.isEnabled ?? true,
-      steamSignedIn: workshop.downloader.savedAccount != nil, battery: batteryPromptFacts)
+      steamSignedIn: workshop.downloader.savedAccount != nil, battery: batteryPromptFacts,
+      shownSince: presentation.shownSince)
   }
 
   /// What the battery question depends on: the battery the panel last read, the engine's power
@@ -125,10 +128,11 @@ extension PanelController {
     store.supportPrompt?.markPresented(prompt)
   }
 
-  /// `supportPromptChoice`. Star opens the repository, Become a Supporter the pricing page (the Chinese
-  /// one for a Chinese interface), through the `openSupportURL` seam and not the external-link allowlist;
-  /// either link counts as having chosen the star only when it is the repository. **Join Discord**
-  /// opens MMFoundation's invite through the same seam, after the external-link allowlist.
+  /// `supportPromptChoice`. Star opens the repository and **Sponsor on Open Collective**
+  /// MMFoundation's Collective, in every language, through the `openSupportURL` seam and not the
+  /// external-link allowlist; a link counts as having chosen the star only when it is the
+  /// repository. **Join Discord** opens MMFoundation's invite through the same seam, after the
+  /// external-link allowlist.
   /// **Send performance data** turns sending on and opens nothing. **Import my subscriptions** spends
   /// the prompt at once and goes on without it: Steam's sign-in window, then the downloads, whose
   /// failure (or finding nothing to download) reaches the banner. The battery question's three
@@ -182,9 +186,8 @@ extension PanelController {
       return
     case (.support, .star), (.star, .star):
       url = AppUpdateConfiguration.repositoryURL
-    case (.support, .supporter):
-      let path = appLanguage.effective.tag.hasPrefix("zh") ? "zh/pricing/" : "pricing/"
-      url = URL(string: "https://www.wallpapermachine.app/\(path)")!
+    case (.support, .sponsor):
+      url = ExternalLink.openCollective
     default:
       throw InvalidControlValue()
     }

@@ -38,6 +38,13 @@ was run.
       a wallpaper preview and a Steam or pixiv sign-in window.
 - [ ] Close the window with its close button and with Command-W, and reopen it
       each time, without quitting or crashing.
+- [ ] In Discover, search, go to page 3 and select a tile; open its author. Close the
+      panel and reopen it: the author's list loads again, and Back returns to page 3 of
+      the search with the tile selected. Open the tile's author again, switch to Installed,
+      and close the panel without revisiting Discover. Reopen and visit it: still the author's
+      list, Back still page 3.
+- [ ] In pixiv, search, go to page 2 and select a work. Close the panel and reopen it:
+      page 2 loads again with the work selected and its pages in the inspector.
 - [ ] On Installed, type a search, change the sort and direction, untick a type box
       and scroll down a long library, then close the panel and reopen it from the status
       menu: the search, sort, boxes and scroll position are as left. Quit and relaunch:
@@ -102,9 +109,18 @@ was run.
 - [ ] Set an accent and a surface tone; relaunch and confirm both persist.
 - [ ] Try white and black accents, then Reset appearance. Wallpapers and
       playback must not change.
-- [ ] Choose **Always** under Halloween look: the window, the pumpkin beside the
-      traffic lights and the Dock icon change at once, in light and dark; **Off** brings
-      back your own accent, tone and Dock icon.
+- [ ] Choose **Always** under Halloween look and Christmas look: the window, the
+      seasonal mark beside the traffic lights, the papercut horizon and the Dock icon
+      change at once, in light and dark; **Off** brings back your own accent, tone and
+      Dock icon.
+- [ ] Switch **Window style** to **Liquid Glass** and drag the **Window transparency**
+      slider from 0% to 100% over a bright and dark desktop wallpaper: the window shows
+      through smoothly while keeping labels readable, works alongside both everyday tones
+      and seasonal looks, and turns opaque automatically when macOS **Reduce Transparency**
+      is enabled.
+- [ ] With **Liquid Glass** at 100% and **Reduce Transparency** off, open a menu bar app,
+      then focus another app's window. The visible part of the panel should keep its blur
+      and tint before, during and after each focus change.
 
 ## Library and import
 
@@ -155,9 +171,25 @@ was run.
 - [ ] Check Discover, pixiv and Installed at 1240×800, 960×640 and 760×560 in light and
       dark mode, with the inspector open and closed. Panes resize without losing the
       target menu or the primary actions, and nothing is cut off at the window's edge.
+      With a collection on show and the inspector open at 760×560, Installed's views row keeps
+      the collection's name and Play; All wallpapers and Favorites show their names on hover, and
+      a collection name too long for its chip shows in full on hover.
 - [ ] Command-F puts the keyboard in the page's search field (Settings' too); grid arrows, Home and End, Return and Space, Delete, Escape (a name field,
       then a popover, then selection mode), text editing and VoiceOver names stay
       correctly scoped. With Reduce Motion on, no equalizer, spinner or preview animates.
+- [ ] Command-Return on a focused tile does what a double click does: on Installed it applies the
+      wallpaper; on Steam Workshop it applies one in the library and otherwise downloads it (or
+      opens a collection); on pixiv it applies a saved page and otherwise downloads one (the page
+      the inspector shows, else the work's first). Return and Space on the same tile only select it.
+- [ ] Control-Command-S and Option-Command-I open and close the Filters sidebar and the
+      inspector on Installed, Steam Workshop and pixiv (taking turns in a narrow window); the View
+      menu says Show or Hide for each to match, and both are dimmed on Settings and under the guide.
+- [ ] Tab to a Steam Workshop tile that is downloading: its ring shows the cross instead of the
+      percentage, as on hover and as a pixiv tile's ring does. Then click a downloading Workshop
+      tile and a downloading pixiv tile beside their rings and move the pointer away: each ring
+      shows its percentage again, not the cross.
+- [ ] The error banner's Dismiss and Recently used's close button take a click anywhere in
+      their 24-point square, not only on the cross itself.
 
 ## Discover, search and filters
 
@@ -228,6 +260,10 @@ was run.
 - [ ] If Steam ends a session with "logged in elsewhere", the ended item goes
       back in line, the footer reads "Downloads run one at a time", and it
       retries after the running item without a click.
+- [ ] If Steam limits sign-ins ("Steam has temporarily limited sign-in attempts"),
+      the items still waiting read "Download paused". Once the items that were already
+      running have ended, no further item starts (the app log gains no new "Starting
+      Workshop download" line) until one is resumed.
 - [ ] With the panel closed and two or more downloads running, open the menu bar item: the
       line right under **Control Panel** reads "Downloads: N in progress" with a percent
       once every running download has a size (it stays out while one is still signing in
@@ -284,8 +320,14 @@ reuse, or visual behavior, which is why these items are manual.
       act as labelled, and with the target display empty it says "Nothing on this
       display" while still reporting the global playback state.
 - [ ] Leave invalid scaling text, refresh or change routes, then return: the
-      text is preserved and Apply changes is disabled. Return stages only that
+      text is preserved and, with nothing else waiting, no Revert / Apply changes
+      footer is drawn (invalid text is never staged). Return stages only that
       field, not unrelated properties.
+- [ ] Stage an edit: the footer with Revert and Apply changes fades in, Apply
+      changes takes the accent and Apply wallpaper turns plain; Apply changes or
+      Revert hides the footer and gives the accent back. A switch at the bottom of
+      the visible inspector stays clear of the footer its edit brings in, and a
+      quick double click on it never reaches Apply changes or Revert.
 - [ ] Check immediate audio/FPS/scaling-mode/position semantics versus pending
       Apply/Revert.
 - [ ] Check the Language, Clock Location and Bar Style property menus, and that
@@ -329,7 +371,7 @@ reuse, or visual behavior, which is why these items are manual.
       scene that is on a display: the desktop does not move until **Apply changes**. Turn it
       on and drag the slider, pick a colour, flip a switch that shows a layer and pick a choice:
       the desktop follows a moment after you stop (a layer that was hidden may cause one short
-      hitch), the inspector still says **Modified**, and a picture or an option that adds an
+      hitch), the inspector still says **Not applied**, and a picture or an option that adds an
       effect waits for **Apply changes**. **Revert**, **Restore all defaults** and a preset put
       the desktop where they say. Repeat with two displays showing the wallpaper and with a
       mirror: all of them follow. Edit, then close the panel without applying: the desktop keeps
@@ -356,6 +398,26 @@ reuse, or visual behavior, which is why these items are manual.
       release. With **Fit** and a **Scale factor** below 1 the picture slides inside the
       bars. **Center** puts it back and is disabled while both sliders read 50%. With
       **Stretch** at a factor of 1, or a wallpaper that exactly fits, nothing moves.
+- [ ] Scale percentage: with **Fill** and a **Scale factor** of 1, drag the display card's
+      **Scale percentage** slider to 80% and let go. The **Scale factor** field reads 0.8, the
+      card shows **Not applied**, the wallpaper shrinks to four fifths of its Fill size on the
+      display, and the Position sliders move it inside the room that leaves. **Revert** restores
+      1 and 100% on the card and on the display. Set 80% again and choose **Apply changes**: it
+      stays, and the mark goes. Type a factor of 1.5: the slider stays at 100%, and clicking its
+      thumb without moving it leaves 1.5. The slider's ends are 10% and 100%, and arrow keys move
+      it a percent at a time. A web wallpaper's display card has **Scale factor** and no slider.
+- [ ] Scale percentage in **Settings › Displays**: the slider under **Scale factor** shows the
+      same value. Releasing it at 60%, or an arrow key, which moves it one percent, resizes the
+      wallpaper at once with nothing left to apply, and the inspector's card follows.
+- [ ] Scaling in the menu bar panel, with a scene or a video on a display: the row under the
+      sound names the display's scaling mode and its percentage. The glyph's menu ticks that mode;
+      choosing **Fit with blurred backdrop** or **Fill** changes the display at once, and the
+      inspector's card follows. Releasing the slider at 70%, or an arrow key, resizes the
+      wallpaper at once with nothing left to apply. With a factor of 1.5 typed in the inspector,
+      the panel reads 150% with the thumb at the top, and clicking the thumb leaves 1.5. With the
+      same wallpaper on two displays, a change for one leaves the other alone; with the control
+      panel's inspector open on another wallpaper, it stays on that wallpaper. A web wallpaper
+      has no scaling row.
 - [ ] The Position sliders by keyboard and screen reader: arrow keys on a focused slider move
       it a step at a time and keep the focus, VoiceOver reads each slider's name and
       percentage and **Center**, and at the narrowest panel width the sliders, the **Center**
@@ -658,6 +720,10 @@ unit-tested; how the menu draws and reads on real screens is not.
       and cover follow the chosen display. Repeat with a portrait preview and a 16:9 preview.
       Use actual pointer clicks; an accessibility press alone does not exercise the cover
       hit-testing regression ([#171](https://github.com/MMFoundation/WallpaperMachine/issues/171)).
+- [ ] Use two displays where one has no **Recently used** section and the other shows at least
+      one row in it. Confirm the popover changes height when you switch, then click back and
+      forth quickly. Both display names and highlights stay inside the picker track and hold
+      the same vertical position relative to it throughout the resize.
 - [ ] Open the menu bar item: there is one submenu per display instead of the flat
       Previous / Next / Recently used, the main display first and the others left to
       right as the screens sit on the desk. Long display names stay readable, and
@@ -693,14 +759,16 @@ unit-tested; how the menu draws and reads on real screens is not.
 - [ ] Set a large **Scale factor** (the panel sets no upper limit; try 4, then 8) on the
       largest display: playback stays smooth. Record the factor, the display and any
       dropped frames; the cost of a large factor is unmeasured.
-- [ ] Set **Fit with blurred backdrop** for a 16:9 scene and a 16:9 clip on a display of
-      another shape (an ultrawide, a MacBook panel), on Native Metal and on Compatibility:
-      the picture sits where Fit puts it and the bars hold a soft, darker copy of it that
-      moves with it, with no seam, block or shimmer at the picture's edges; a position
-      slider moves the picture and not the copy; the lock screen, the screen saver and the
-      Mission Control picture show the same. A clip the native player draws keeps black
-      bars and the inspector says so. **Match with blurred backdrop** reads in full in the
-      Settings › Displays menu in every language. Not seen on a display yet.
+- [ ] Set **Fit with blurred backdrop** or **Fill with blurred backdrop** (with Scale
+      below 100%) for a 16:9 scene on a display of the same or another shape: the picture
+      sits where Fit or Fill puts it and the room around it holds a soft, darker copy of
+      it that moves with it, with no seam, block or shimmer at the picture's edges; a
+      position slider moves the picture and not the copy; returning Fill with blurred
+      backdrop to 100% covers the display again; the lock screen, the screen saver and
+      the Mission Control picture show the same. A clip the native player draws keeps
+      black bars and the inspector says so. **Match with blurred backdrop** and **Fill
+      with blurred backdrop** read in full in the Settings › Displays menu in every
+      language. Not seen on a display yet.
 - [ ] Play a portrait clip recorded on a phone (stored rotated), and a mirrored one if
       there is one. It is upright on the desktop, and its Mission Control thumbnail and
       the picture on another Space are upright too and match the desktop, also with Fit
@@ -787,24 +855,28 @@ closed lid has not been seen on a desktop
       moved. A Web wallpaper that makes its sound with Web Audio keeps its level, as it does
       for its own Volume. Turn **Mute all wallpapers** on while turned down, then off: silent,
       then turned down again, not at full volume.
+- [ ] With a wallpaper that makes sound on one display, set **When windows cover the desktop**
+      to **Mute**. Zoom a window over the desktop: about a second later the wallpaper is silent
+      and still animating in the strip under the menu bar; minimize the window and the sound is
+      back at once. Choose **Reduce volume**: **Reduce volume to** appears under that row, and
+      covering the desktop turns the wallpaper down to that level instead. With two displays
+      that both show a wallpaper, covering only one leaves the sound alone; covering both
+      changes it. With the desktop covered and muted, choose **Pause**: no sound comes
+      through before the wallpaper stops.
 - [ ] Verify that the final disabled or removed scene stops capture.
 - [ ] Verify that denied permission surfaces an error.
 
 ## App update
 
-- [ ] Settings → About shows **Check for Updates**. The application menu item
-      **Check for Updates…** opens that same section.
-- [ ] A live GitHub release check, the published disk image mounting and the
-      replacement of the app in Applications. Update tests use fixture JSON, a
-      fake client and locally made images, so this path is manual only.
-- [ ] With an update available (a build older than the latest release) and
-      another app full-screen, no update window appears and the log has
-      `update prompt deferred`; leaving full screen shows the window once, and
-      opening the control panel while a display is covered shows it too. The window
-      lists the versions since the running one that the manifest carries (its 20
-      newest changelog sections), newest first, in the app's language, with linked
-      issue and commit references; **Install Update** downloads with a progress bar,
-      then quits and reopens; **Skip This Version** keeps the next launch quiet.
+- [ ] From an older official build, check manually in About and from the menu bar. Each
+      opens the native update offer with release notes. Check a current build, then check
+      offline: the first reports no update; the second reports an error.
+- [ ] Leave a newer build pending across a relaunch. In the active panel, postpone it for
+      a day, then skip it; a manual check must still work. Disable automatic checks and
+      confirm they do not run. Locking the Mac must not start a download or restart.
+- [ ] On a disposable installed copy, confirm the download and restart. Verify the new
+      build, preserved wallpapers/preferences and localized installed notes. Repeat the
+      first migration from a pre-Sparkle copy using its published DMG and JSON manifest.
 - [ ] Opening the disk image shows one window without toolbar or sidebar: the
       app and Applications at their places over the background, labels readable,
       the volume icon. Dragging installs; a release (Developer ID signed and

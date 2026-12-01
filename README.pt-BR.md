@@ -69,7 +69,10 @@ Usa o [Homebrew](https://brew.sh)? Um só comando faz os dois primeiros passos:
 brew install --cask wallpapermachine
 ```
 
-A partir daí, um guia de boas-vindas assume, e o app passa a se atualizar sozinho.
+Usa Nix? O [guia do Nix](docs/nix.md) explica o pacote flake e a configuração
+declarativa com Home Manager ou nix-darwin.
+
+A partir daí, um guia de boas-vindas orienta a configuração. O app procura atualizações e pede confirmação antes de baixar.
 O [guia de instalação](https://www.wallpapermachine.app/guides/install/) (em inglês) mostra
 cada passo com imagens.
 
@@ -106,9 +109,11 @@ sem abrir a janela.
 | [**Energia**](docs/features/performance.md#energy-use) | Ajustes → Desempenho mostra a energia que o app consome e, num notebook, quanto de uma carga completa ele usa por hora. Mude um ajuste ali e ele compara o antes e o depois. Cada papel de parede instalado ganha sua própria classificação depois de medido. |
 | [**Nativo**](docs/features/appearance.md) | Claro, escuro e a sua cor de destaque, como o resto do macOS, em English, [简体中文, 繁體中文, 日本語, 한국어 ou Português](docs/features/control-panel.md#language). |
 | [**Importar**](docs/features/control-panel.md#downloads-and-import) | Traga as pastas do Wallpaper Engine que você já tem, ou seus próprios vídeos e imagens. Solte-os na biblioteca ou no ícone do Dock, ou use Importar; o app faz uma cópia e deixa os originais intactos. |
+| [**Pastas vinculadas**](docs/features/linked-folders.md) | Vincule uma vez uma pasta com seus próprios papéis de parede: o que você adicionar aparece na biblioteca e, com **Espelhar exclusões** ativado, o que você apagar sai dela também. |
 | [**Guarde sua configuração**](docs/features/backup-restore.md#local-backup-and-restore) | Exporte os ajustes e os arquivos mantidos, e opcionalmente toda a biblioteca de papéis de parede; veja os conflitos antes de uma restauração reversível na próxima abertura. Suas sessões e senhas ficam neste Mac. |
 | [**Disco externo**](docs/features/library-location.md) | Mantenha a biblioteca de papéis de parede e os downloads num disco externo ou em outra pasta, e traga-os de volta para este Mac quando quiser. Os ajustes e as sessões da Steam ficam neste Mac. |
 | [**Posição da imagem**](docs/features/wallpaper-properties.md#image-placement) | Arraste, posicione e amplie imagens importadas e páginas salvas do pixiv separadamente em cada monitor, sem alterar a imagem original. |
+| [**Widgets da mesa**](docs/features/desktop-widgets.md) | Coloque na mesa, sobre qualquer papel de parede, relógios (digitais, analógicos ou de outra cidade), datas (também em outros calendários), o calendário do mês, notas, contagens regressivas, uma saudação, o nível da bateria e o próximo nascer ou pôr do sol, e mantenha-os quando o papel de parede mudar. Comece com um widget pronto (um relógio grande, um relógio sobre a data, relógios mundiais, uma data lunar e mais) ou um em branco; numa tela grande de cada monitor, arraste-os até o lugar e redimensione ou gire-os pelas alças, com os controles do escolhido ao lado da tela; escolha o estilo: qualquer fonte instalada, itálico, espaçamento e maiúsculas, uma cor ou um gradiente, contorno, brilho, uma sombra de qualquer cor e direção, uma placa de fundo e uma inclinação, ou um estilo pronto como Neon ou Vidro; os relógios podem empilhar os números ou omitir AM/PM, e os mostradores podem ter números ou marcas dos minutos. |
 | [**Longe dos olhos, em pausa**](docs/architecture.md#desktop-wallpaper-windows-and-private-api-handling) | Um monitor coberto para o próprio papel de parede, e o repouso ou o bloqueio pausam todos. As [regras de reprodução](docs/features/performance.md#playback) também podem pausá-los ou silenciá-los enquanto outro app toca som, enquanto qualquer outro app ou um que você escolher estiver em primeiro plano, enquanto um app que você escolher estiver aberto, quando a bateria estiver fraca, no Modo de Pouca Energia, quando o Mac esquentar, durante um Foco ou depois de um tempo sem uso do teclado, mouse ou trackpad. Com vários monitores, você também pode manter tocando só aquele que está usando. A pausa que você fizer continua sendo sua. |
 | [**Automação**](docs/features/automation.md) | Agendamentos por dia da semana e horário, cálculos locais de nascer e pôr do sol, escolhas pela aparência clara ou escura, [um papel de parede diferente para cada mesa](docs/features/spaces.md) e papéis de parede ou playlists temporários para o Foco. Atalhos de teclado, o app Atalhos, a Siri, o Spotlight e links podem controlar a reprodução, silenciar todos os papéis de parede, escolher um papel de parede aleatório e aplicar papéis de parede, playlists salvas ou predefinições de propriedades. |
 | [**Tela Bloqueada**](docs/features/lock-screen.md) | Papéis de parede de cena, de vídeo, web e estáticos também podem animar a tela bloqueada. Experimental e desativado por padrão. |
@@ -127,19 +132,16 @@ sem abrir a janela.
   gh attestation verify WallpaperMachine-*-arm64.dmg --repo WallpaperMachine/WallpaperMachine
   ```
 - **Sem rastreamento.** O app só se conecta à internet para o que você pede: a Steam para o
-  Workshop, o pixiv quando você o abre, o GitHub para verificar atualizações e, apenas se você
+  Workshop, o pixiv quando você o abre, nosso site (ou o GitHub) para verificar atualizações e, apenas se você
   ativar [Enviar dados de desempenho](docs/features/telemetry.md), um pequeno relatório por dia
   com tempos de carregamento, taxas de quadros e o modelo do seu Mac. Esse relatório não tem nomes,
   arquivos nem dados de conta, e desativá-lo apaga o que já foi enviado. Fora isso,
   o app envia uma [contagem diária](docs/features/telemetry.md#daily-active-count) de que
   foi usado naquele dia, com a versão e sem ID de instalação, para sabermos quantos Macs o
   usam. Suas sessões e senhas ficam no seu Mac.
-- **Atualizações verificáveis.** O atualizador integrado só instala uma imagem de disco cujo
-  SHA-256 corresponde ao da versão; uma que ele não consegue verificar é
-  [recusada, nunca instalada sem verificação](docs/features/updates.md#downloading).
-  Onde o GitHub não é acessível, como na China continental sem VPN, ele baixa os
-  mesmos arquivos por [proxies públicos de download do GitHub](docs/features/updates.md#what-a-check-reads),
-  que não podem mudar o que é instalado.
+- **Atualizações assinadas.** O Sparkle verifica a assinatura da lista de atualizações do
+  WallpaperMachine e do arquivo antes de extraí-lo. O download vem do nosso site, com o GitHub como
+  alternativa; [você escolhe quando baixar e reiniciar](docs/features/updates.md).
 - **Mantido ativamente.** Novas versões saem com frequência, e cada uma é descrita
   no [changelog](CHANGELOG.md), em inglês e 简体中文.
 - **Problemas têm um caminho de verdade.** **Não funciona? Relatar no GitHub**, nos detalhes de
@@ -233,8 +235,8 @@ direto; a 1.8.2 e as anteriores não são notarizadas, então o macOS bloqueia a
 até você clicar em Abrir Mesmo Assim em Ajustes do Sistema → Privacidade e Segurança. O
 [guia de instalação](https://www.wallpapermachine.app/guides/install/) (em inglês) acompanha
 tudo, do download até o guia de boas-vindas. A partir daí o app procura
-novas versões sozinho e, quando consegue substituir a própria cópia, oferece
-**Reiniciar para Atualizar**. Uma cópia instalada pelo Homebrew se atualiza do mesmo jeito.
+novas versões sozinho. Selecione a versão na barra de menus para ler as notas e instalar.
+Uma cópia instalada pelo Homebrew oferece a mesma atualização.
 
 </details>
 
@@ -315,6 +317,67 @@ Os documentos abaixo estão em inglês.
 | [SPONSORS.md](SPONSORS.md) | Patrocínio no Open Collective, Suporte Prioritário e outras formas de ajudar |
 | [AGENTS.md](AGENTS.md) | Regras para agentes que trabalham neste repositório |
 
+## Também da MMFoundation.
+
+<!-- MMFoundation's other Mac app. The icon is the one on MMFoundation's GitHub profile
+     (MMFoundation/.github, profile/assets) and the sentence follows OhMyShot's README and
+     repository description: change them together. README.md, README.zh-CN.md, README.ko.md and
+     README.pt-BR.md carry the same block; the website link goes to its Chinese pages from Chinese. -->
+<p align="center">
+  <a href="https://www.ohmyshot.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MMFoundation/.github/main/profile/assets/ohmyshot-dark.png">
+      <img src="https://raw.githubusercontent.com/MMFoundation/.github/main/profile/assets/ohmyshot-light.png" width="72" height="72" alt="Ícone do app OhMyShot">
+    </picture>
+  </a>
+</p>
+
+<h3 align="center"><a href="https://www.ohmyshot.org">OhMyShot</a></h3>
+
+<p align="center">
+  Uma ferramenta de captura nativa para macOS, de quem faz o WallpaperMachine: capturas de tela, gravações,
+  anotações, imagens fixadas na tela e OCR no próprio dispositivo, feita para não gastar nada enquanto espera
+  na barra de menus. Gratuita e de código aberto, como o WallpaperMachine.
+</p>
+
+<p align="center">
+  <a href="https://github.com/MMFoundation/OhMyShot/releases/latest"><img src="https://img.shields.io/badge/Download_OhMyShot-free-3D7FEA?style=for-the-badge&logo=apple&logoColor=white" height="28" alt="Baixar o OhMyShot, grátis"></a>
+</p>
+
+<p align="center">
+  <sub>macOS 26 Tahoe ou posterior&ensp;·&ensp;Apple silicon&ensp;·&ensp;<a href="https://www.ohmyshot.org">Site</a>&ensp;·&ensp;<a href="https://github.com/MMFoundation/OhMyShot">Código-fonte no GitHub</a></sub>
+</p>
+
+## Patrocinadores. No Open Collective.
+
+O WallpaperMachine é um projeto da [MMFoundation](https://mmfoundation.dev/), que recebe
+patrocínios no [Open Collective](https://opencollective.com/mmfoundation), onde cada
+contribuição e cada despesa são públicas. Os patrocinadores aparecem aqui: uma empresa com
+seu logotipo e um link, uma pessoa com seu avatar. Patrocinar não desbloqueia nada; o app é
+o mesmo para todos. O [SPONSORS.md](SPONSORS.md) (em inglês) explica como contribuir.
+
+<!-- MMFoundation's sponsors, drawn by Open Collective and kept current there (its images are
+     cached for up to a day): each company's logo links to its website, and people's avatars to the
+     Collective. While no company sponsors, the first logo slot is Open Collective's Contribute button.
+     The slots run from the middle out (8 6 4 2 0 1 3 5 7 9), so the first sponsor stands in the
+     middle and the row stays centred while slots are empty.
+     The same block is in OhMyShot's README. -->
+<p align="center">
+  <a href="https://opencollective.com/mmfoundation/organization/8/website"><img src="https://opencollective.com/mmfoundation/organization/8/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/6/website"><img src="https://opencollective.com/mmfoundation/organization/6/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/4/website"><img src="https://opencollective.com/mmfoundation/organization/4/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/2/website"><img src="https://opencollective.com/mmfoundation/organization/2/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/0/website"><img src="https://opencollective.com/mmfoundation/organization/0/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/1/website"><img src="https://opencollective.com/mmfoundation/organization/1/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/3/website"><img src="https://opencollective.com/mmfoundation/organization/3/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/5/website"><img src="https://opencollective.com/mmfoundation/organization/5/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/7/website"><img src="https://opencollective.com/mmfoundation/organization/7/avatar.svg" alt="Patrocinador"></a>
+  <a href="https://opencollective.com/mmfoundation/organization/9/website"><img src="https://opencollective.com/mmfoundation/organization/9/avatar.svg" alt="Patrocinador"></a>
+</p>
+<p align="center">
+  <a href="https://opencollective.com/mmfoundation"><img src="https://opencollective.com/mmfoundation/individuals.svg?width=890&avatarHeight=48&button=false" alt="Pessoas que patrocinam a MMFoundation no Open Collective"></a>
+</p>
+
 ## Obrigado. A cada membro do Suporte Prioritário.
 
 Os membros do Suporte Prioritário que escolhem aparecer estão listados aqui e no
@@ -327,7 +390,7 @@ todo mundo. Para patrocinar o projeto, veja [SPONSORS.md](SPONSORS.md) (em ingl�
 
 <!-- supporters:start: written by scripts/update_sponsors.py from the website's thank-you wall; edits here are overwritten -->
 <p align="center">
-  <a href="https://www.wallpapermachine.app/#sponsors"><img src="https://www.wallpapermachine.app/sponsors/wall?v=02c7d939eeb2" width="100%" alt="WallpaperMachine Priority Support members: xwei12, umitsurumi, ReinforceZwei, hahagei2580, 你识认我, Yanami, LettuceWeng, Slikk878, 我懶得想, ZhuLegend, Muchacho Lindo, pardo. 12 Priority Support members on the wall. 6 more stay private."></a>
+  <a href="https://www.wallpapermachine.app/#sponsors"><img src="https://www.wallpapermachine.app/sponsors/wall?v=830aa3344e7e" width="100%" alt="WallpaperMachine Priority Support members: xwei12, umitsurumi, ReinforceZwei, hahagei2580, 你识认我, Yanami, LettuceWeng, Slikk878, 我懶得想, ZhuLegend, Muchacho Lindo, pardo, backtosq1. 13 Priority Support members on the wall. 7 more stay private."></a>
 </p>
 <!-- supporters:end -->
 

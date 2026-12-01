@@ -14,21 +14,29 @@ is linked from the domain; the shared limits are collected at the end.
 ## Appearance
 
 - `AppThemeTests` — a chosen theme survives recreation and reset leaves other
-  preferences alone; an invalid change cannot overwrite saved values; a damaged
-  saved accent or an unknown icon does not discard the rest. Halloween week runs
-  from October 24 to November 1 by the local calendar; the Halloween choice decides
-  when the look and its Dock icon are on, a day change while the app runs starts and
-  ends it, and reset returns to Halloween week.
-- `AppIconImageTests` — every Dock icon, the Halloween one included, loads sharp from
+  preferences alone; an invalid accent or transparency cannot overwrite saved values; a
+  damaged saved value does not discard the rest. Halloween week (October 24 to November 1)
+  and Christmas week (December 18 to December 26) follow the local calendar; the seasonal
+  choices decide when each look and its Dock icon are on, choosing Always for one clears
+  Always on the other, a day change while the app runs starts and ends them, and reset
+  returns to automatic seasonal weeks and Solid window style.
+- `AppIconImageTests` — every Dock icon, Halloween and Christmas included, loads sharp from
   the bundle as its own artwork.
 - `AppearanceSettingsTests` and `PanelShellActionsTests` (Panel) save every
-  Appearance choice (mode, accent, tone, icon, Halloween look) in the store's format,
-  refuse an invalid accent, round-trip accents through the colour well and reset
-  without touching unrelated preferences; while the Halloween look is on, the window
-  and the Dock wear it and the person's own choices are kept. `PanelThemeTests` derive
-  the palettes from the preferences, the season and the resolved appearance, and
-  `SurfacePaletteTests` hold every tone's and the Halloween look's palettes to the
-  contrast floor.
+  Appearance choice (mode, accent, tone, window style, glass transparency, icon, Halloween
+  and Christmas looks) in the store's format, refuse invalid values, round-trip accents
+  through the colour well and reset without touching unrelated preferences; while a
+  seasonal look is on, the window and the Dock wear it and the person's own choices are
+  kept. `PanelThemeTests` derive the palettes and Liquid Glass surface opacities (including
+  Reduce Transparency fallback) from the preferences, the season and the resolved
+  appearance, and `SurfacePaletteTests` hold every tone's and every seasonal look's
+  palettes to the contrast floor, and keep what lies over a picture (scrims, mark and ring
+  discs, a mark's trophy and heart, a tile's controls) the same in every look and readable
+  over a white picture. `PanelFontTests` (Panel) keep the type scale in order from page title to a
+  tile's mark with no words under 10 points, and check that what AppKit measures with a role's
+  `nsFont` and `lineHeight` is what SwiftUI draws: the caption height the Library grid reserves
+  under a tile, and the room a property row keeps for its Modified or Not applied pill; an
+  author's property group heading is set like a Settings group's title.
 
 ## Automation
 
@@ -118,6 +126,10 @@ unattached `CAMetalLayer`s and injected notification and encoding services:
   refusal; a failed Space neither blocks the others nor loses its old poster.
 - Originals and quit: inherited (pathless) selections resolve through the public
   API before any poster write and are never replaced by an unresolved poster;
+  the native lock-screen provider's stand-in is not recorded as an original, and
+  a pending native handover preserves the existing journal even before a new frame;
+  screen-saver-only selections do not block posters, and an older snapshot never
+  reinstalls the app's native desktop provider;
   independent per-Space originals survive; a user's own wallpaper change is not
   overwritten on restore; an original whose file is gone gives way to another
   display's original and then macOS's default picture (when its display stops playing,
@@ -140,6 +152,24 @@ unattached `CAMetalLayer`s and injected notification and encoding services:
 - Retention: frame URLs are immutable and pruned only after every Space updates;
   displays on the current-Space fallback or with an unreadable Space keep a
   bounded number of the newest posters.
+- Names, pruning and originals as tables (`DesktopWallpaperLedgerPosterTests`, a real
+  ledger over desktops the test lays out): a poster's file name, byte for byte, as its
+  display, its original or its frame changes; which of six dated posters a pass that
+  writes nothing keeps, for each way it sees the display, the poster the display's
+  first desktop shows and what the lock screen's journal names, with a legacy poster
+  always kept; and what a desktop showing an inherited picture goes back to, for every
+  combination of another desktop's picture, the display's visible picture, the
+  journal's original for the display and two other displays' pictures.
+  `PosterNameTests`, `PosterRetentionTests` and `OriginalFallbacksTests` take the
+  same three decisions alone: the names the ledger gave, a name of its own for every
+  combination of two displays, originals and frames, and none for an original JSON
+  cannot hold; which posters go for every combination of how the census saw their
+  display, which of them something shows and whether the two oldest were written in
+  the same second, with the dates asked; and what two displays go back to for every
+  combination of a desktop's picture, a visible one and a journaled one for each and a
+  legacy original, with the desktops asked in order, plus the ties: the first listed
+  desktop, the first journaled original, the first display in display order, the
+  journal's first original of all, and a display only the public API lists, asked twice.
 - Frames: the frame a ready notification carries keeps its channel order as a picture
   and is refused when a value is missing or mistyped, its byte count does not fill its
   size, or it is larger than the encoder reads back; a frame asked for by a wallpaper
@@ -299,14 +329,27 @@ picture shows between a window closing and the web page's window opening.
   the chain for heat: serious reduces, critical also pauses without sending the reduction
   again, cooling to serious resumes and keeps it, and nominal releases it. The store call and
   the app delegate's closure are thin forwarders and are not tested on their own. The reduced
-  volume for other-app audio is a further delivery, after the mute: sent only while another app
+  volume for other-app audio is a further delivery, after a mute and, when it is lower, before its release: sent only while another app
   plays sound and Reduce volume is the choice, as a number (a new level is delivered while the
   rule already holds, one outside 0 to 1 is held to the nearest end), lifted by the other choices
   and when the sound ends, sent again after a refusal, restored at teardown, and independent of
   the mute, which still silences a turned-down wallpaper; its level defaults to 30%, keeps only a
   whole percentage from 0 to 100 and resets, and `WallpaperBackupTests` cover it in a backup.
   `OtherAudioVolumeSettingsTests` cover the panel's side (Reduce volume listed beside Mute, the
-  level row only while it is the choice, a level outside the slider refused). The bridge's half is
+  level row only while it is the choice, a level outside the slider refused). A covered desktop
+  set to Mute or Reduce volume feeds the same two channels (`PlaybackPolicyCompositionTests`):
+  it silences or turns down without suspending anything, uses the shared level once when
+  other-app sound turns wallpapers down too, acts only once every display whose wallpaper is in
+  view is covered (a display hidden by a full-screen app does not keep the sound), keeps its last
+  decision while no wallpaper is in view, waits for the settle and lifts at once, follows a
+  changed choice at the next evaluation without a full-volume burst (a lower level before the mute
+  is lifted, a refused one sent again while the mute holds, a rising one after it; a muted covered
+  desktop changed to Pause stays silent through the settle until it is uncovered); a reconnected
+  display with a retained pause or a refused resume takes its mute or lower gain before resuming.
+  It composes with the user's mute and is released at
+  teardown; `PlaybackPreferencesTests` and `WallpaperBackupTests` cover the stored and backed-up
+  choice, and `OtherAudioVolumeSettingsTests` the four choices and the level row following the
+  covered-desktop row. Whether the probes' real occlusion and a real output follow is not covered. The bridge's half is
   in `wallpaper-bridge` (`performance_settings`, `web_audio_media`, `native_video_routing`,
   `settings_intents`, `operation_contract_tests`): the gain scales an open scene's volume live and
   restores the saved one, a volume or a mirror's volume changed meanwhile is saved whole and
@@ -561,40 +604,14 @@ Log line format, retention and the verbose setting are covered in Rust; see
 
 ## GitHub
 
-`AppUpdateTests` use fixture JSON, a fake client and isolated `URLSession`
-responses; they never contact GitHub, download a real release or replace the
-running app.
-
-- Checking: version comparison, disk-image asset selection, the manifest path
-  that spends no API request, host allowlisting, SHA-256 digest requirement,
-  rate limits, progress clamping, classified errors and install retry/timeout. A
-  missing latest release is normal only after the repository is confirmed
-  reachable; missing repositories, failed lookups and malformed metadata remain
-  errors, and rechecking clears stale notes and availability.
-- Old images: a download and each launch empty `Updates/`, keeping only an image
-  this launch downloaded that is ready to install.
-- Installing, against real disk images made with `hdiutil`: the app is copied out
-  without following the `Applications` link, a foreign bundle and an unsigned one
-  are refused, the image is detached either way, and an app that cannot install in
-  place opens the downloaded image. Signatures, against bundles signed ad hoc with
-  `codesign`: an unsigned or altered copy is refused, an installed copy that meets
-  the release requirement (a signed `Info.plist` value stands in for the release
-  certificate, which fixtures cannot carry) accepts only an update that meets it
-  too, and a build from source asks for no particular signer.
-- `UpdatePresentationTests` and `AboutSettingsTests` (Panel) walk the About card
-  from no release through the download to an install that needs a yes.
-- `UpdatePromptGateTests`: when the unattended update window is held (suspended
-  presentation, a covered display, quitting), that the control panel in front
-  overrides the presentation holds, and that a held prompt is offered exactly once
-  after the hold lifts. The window itself, and leaving a full-screen app, are on
-  [manual-smoke.md](manual-smoke.md).
-
-`AppReleaseHistoryTests` — the manifest's changelog: linked headings, translations
-and their fallbacks, reference links kept for the window and dropped for About, and
-which releases the update window shows. `UpdateWindowTests` — the notes-language
-switch above the notes and the translation the window opens on. Not covered: a live release
-check, the published disk image and replacing the app in Applications; these are
-on [manual-smoke.md](manual-smoke.md).
+`SoftwareUpdateControllerTests` exercise the Sparkle integration without downloading an
+update or replacing the test host: automatic discovery versus explicit checks, throttling,
+per-version reminders across launches, legacy preferences, first-party archive routing,
+bounded transport retries and refusal to retry verification failures. They also check the
+processed Debug bundle’s verification settings and that its localized release history parses.
+`AppReleaseHistoryTests` cover the release headings and translation fallback; the About and
+menu panel tests cover their update actions. Installing a published ZIP and bridging a
+pre-Sparkle installation with the DMG require the [manual smoke test](manual-smoke.md).
 
 ## Library
 
@@ -660,7 +677,11 @@ on [manual-smoke.md](manual-smoke.md).
   repeated Previous, removal and clearing, each wallpaper's last use (newest across
   displays, bounded, and history saved before uses were dated loading, dated once in the
   order of its recent list). Not covered: real history from an older release, only a
-  hand-written blob of its shape.
+  hand-written blob of its shape. `WallpaperUsageStoreTests` — activation counting,
+  initial bootstrap seeding without relaunch inflation, active duration tracking paused
+  while unattended or paused, multi-display single-counting, periodic flush interval,
+  deletion cleanup, corrupt-file handling, and `BridgeStore` integration (switches,
+  reapply/reload exclusion, Apply to all displays single-count, and deletion).
 - `WallpaperPresetStoreTests` — typed applied-property snapshots (the listed
   properties only, with a rule-hidden one still known to a preset that names it),
   portable managed attachments, size limits, alias rejection, draft and
@@ -671,6 +692,24 @@ on [manual-smoke.md](manual-smoke.md).
   full-size preset archives and manifest preflight. `PanelStorageActionsTests` and
   `StorageSettingsModelTests` (Panel) turn the Storage page's choices into the
   requested pending restore and open no file panels.
+- `WallpaperBackupPreferenceCatalogTests` — what a backup may carry from this Mac's
+  preferences: the allowed keys spelled out, one row per key with a value the app stores
+  and values it never would (and whose error refuses each: the backup's, the decoder's or
+  the owning store's), no key with two rows, an export that holds the allowed keys only
+  with every stored value passing the restore check unchanged, a key off the list judged
+  as a Boolean, and a whole-number preference refusing fractions, numbers that are not
+  finite and Booleans. `WallpaperBackupPreferenceRuleTests` — the three kinds of row: a
+  plain value asks its field rule, an archive hands its store the bytes, JSON decodes
+  before the record is judged, and the store's or the decoder's error comes out as thrown.
+- `PortableRecordSchemaParityTests` — the same raw playlist, smart-query and metadata
+  records put to the backup's restore check and to a sync folder snapshot. Each row says
+  what both answer (a valid record, each field with the wrong kind of value or out of
+  range, an unknown key, `null` where it is allowed and where it is not) and, for the
+  snapshot, which of its errors. A row where the two differ says why: the ids a backup of
+  this Mac takes and a sync folder does not, the snapshot's limit on a list of wallpapers,
+  and a smart query's tag list reported with the metadata error. What holds the records
+  (the count limits, the saved playlist around a playlist) is each side's own, a number
+  that is not finite gets past neither, and what the models encode passes both.
 - `StorageVolumeMonitorTests` — the drive of a library kept on another disk, as a
   folder under a temporary `WALLPAPER_MACHINE_HOME` whose mount notifications go to a
   private center: ejecting or unplugging it stops every wallpaper through the
@@ -840,19 +879,57 @@ The native-selection and service suites run against a synthetic store and inject
 services. They never mutate LaunchServices or PlugInKit, select a real wallpaper
 or depend on a second physical monitor.
 
+- `LockScreenContentSelectionTests` — independent desktop, lock and saver content
+  round-trips; idle takes precedence over a locked session; unlocking selects desktop
+  content; missing optional sources follow the desktop but explicit empty sources do
+  not; a saver-only display needs no desktop assignment; readiness paths stay separate.
+  The service tests also publish three sources with retained immutable assets, keep
+  a custom saver independent of desktop changes, restore saved source IDs, return to
+  desktop following, retain missing choices without fallback, and reject saver-only
+  readiness as evidence that a lock screen started. Native host transitions remain
+  an authorized desktop check, not a result of these tests.
+  Missing-source regressions cover each mode independently at startup and after
+  activation, preserve the healthy native choice and its automatic refreshes, and
+  restore the failed mode after its source becomes available and Retry is pressed.
+- `LockScreenAcquireRepliesTests` — generation-checked acquire replies survive
+  source replacement, ignore stale frame completions, and finish once with success,
+  failure or cancellation. Preparation-policy tests defer invisible replacement,
+  preserve initial-acquire readiness and model zero inactive starts followed by one
+  latest-source start on resume. These are callback/policy tests, not real hosted
+  CAContext, GPU or energy measurements. Service regressions retain a live role's
+  watch while excluding a handled exit from stale readiness files in that revision.
+  Initial-activation disable tests hold back the first frame, remove the display
+  UUID, disable each mode in turn, and verify immediate restoration of only that
+  native choice. The surviving lock screen remains unconfirmed until it draws.
+  Additional cases keep readiness withheld through UUID recovery, monitor ticks
+  and cancelling refreshes, asserting no redundant reload and expiration of the
+  original deadline; an explicit retry after failure starts a new activation.
+
 - `LockScreenWallpaperTests` (selection journal) — per-display ownership with
   independent originals; external Desktop changes survive; a reload failure
   leaves a recoverable journal; inherited, linked and system-copied selections
   restore, or stay recoverable after a reload failure; later global Desktop and
   Idle edits are preserved; malformed baselines are rejected without store
-  writes; an unchanged journal is not rewritten; a concurrent store change keeps
-  the union. The same class holds the scene contract the extension reads: a file
+  writes; an unchanged journal is not rewritten; pre-write store races are retried
+  within three attempts, rereading new Spaces and their originals. Exhausted races
+  keep the external store and recovery union; cancellation stops retries, and a
+  change to an owned field is still refused. A large synthetic store, including the
+  empty primary-Space key and missing per-display nodes, keeps every Space and unowned choice through revision
+  changes, mode expansion, partial disable and recovery from disk, without rewriting
+  an unchanged journal. A 1,754-Space fixture also exercises the real shared-store
+  coordinator with injected agent identities: revision confirmation and stale-save
+  replay retain every Space, unowned choice, external metadata and journaled original,
+  including recovery from disk and final restoration. These are not live macOS
+  performance or Space-topology tests.
+  The same class holds the scene contract the extension reads: a file
   without a position reads as centred and one with it round-trips, an unmoved scene
   keeps the old file shape, a moved picture or a changed scaling mode replaces the
   renderer while frame rate, title and pause do not, no position and the middle are one
   picture, and an out-of-range or non-finite position is invalid.
 - `LockScreenWallpaperServiceTests` — activation failure hands the Desktop back
-  to the poster provider; surviving lock screens are not cleared by topology
+  to the poster provider only after native restoration succeeds; a failed reload or
+  raced restoration retains ownership and the originals until a successful retry;
+  surviving lock screens are not cleared by topology
   changes, and a display that leaves while the Mac is away keeps its lock screen while
   steady monitor ticks never ask whether the Mac is away; screen-saver-only, lock-only and both modes disable and roll back
   independently; shared-extension and Idle-only publication failures roll back;
@@ -865,6 +942,106 @@ or depend on a second physical monitor.
   from switching a mode off and on again; a scene or video publishes its display's position
   and a web page none, and moving the picture publishes a new revision that reuses the
   project while the same position publishes nothing.
+- `LockScreenStagingTests` — what the service stages into the exchange, through whole
+  updates: a revision is named for its source folder's path and the layout of every item in
+  it, a retagged clip's project for the retag marker as well, a scene's shared assets, its saved
+  script storage and a video's filter folder each for their own layout, managed files for each
+  property, file name and content digest, and a web page with its imports for its project's
+  revision and the properties that point outside it; publishing the same selection again
+  copies nothing; collection removes only the complete revisions a publication did not stage,
+  keeping the ones only the publication names (the managed files, the page's project before
+  its imports), a pending tree and anything that is not a folder; each kind of project
+  publishes the fields it uses; a project's checks run in order and its first defect is the
+  error, staging reports the first defect it reaches (the project's checks, its copy, the
+  managed files' list, then the properties), and a copy that fails leaves no pending tree.
+  It shares `LockScreenServiceFixture`, a copy of the service suite's setup, with
+  `LockScreenRecoveryTests` and `LockScreenModeSettingsTests`; `LockScreenWallpaperServiceTests`
+  keeps its own.
+- `LockScreenRecoveryTests` — how the service carries a committed lock screen through
+  failures, through whole updates on `LockScreenServiceRig`: the durable steps each kind of
+  update takes, in order (an activation, a steady tick, the lock screen switched off beside the
+  screen saver or alone, a lock screen without a first frame demoted to the screen saver, a
+  shutdown, and the two failures an update retries at once: a desktop without an original and
+  another copy of the extension), each configuration persisted before its activation request and
+  announced once both name its revision; a failure keeps the committed selection only when a
+  later attempt can get past it (a store race, or a renderer that never answers an update that
+  changed only the wallpaper) and no committed mode is switched off; a Retry click or a
+  successful attempt starts the back-off over; a first frame is taken only from an
+  acknowledgement of the revision, display and content just published, and the wait for it keeps
+  its end through a refresh and a relinquish; a renderer replaced by a live process leaves every
+  release marker in place, and taking a host release removes only the markers of processes that
+  are gone.
+- `LockScreenTransientRetryTests`, `LockScreenRendererWatchTests` and
+  `LockScreenReadinessReaderTests` — the types recovery goes through: a steady update retries a
+  transient failure or a renderer that never answered, an activation only a transient failure
+  once the selection recovered, with a mode published and no committed mode switched off, and no
+  update once the back-off is spent or when it switches a published mode off; each failure lets
+  the back-off's ticks pass before the monitor tries again, a click runs at once, and another
+  target starts the back-off over; a renderer exit is a replacement when another live process
+  acknowledged every display, and then takes no release marker, a release while fewer than ten
+  came within the window, and otherwise a loss, the fourth within the window a failure, with
+  exits a window old no longer counted; the watch follows only the processes that acknowledged
+  and retires them before a new publication; an acknowledgement counts only for the revision,
+  display and content it names, from the content's own file or the older one; the extension's
+  failure comes before a display's error, a retiring process's error does not count, first frames
+  count once every display has acknowledged, and a wait past its end says whether another copy of
+  the extension is running.
+- `LockScreenRevisionStoreTests`, `LockScreenProjectTests` and `LockScreenUserAssetsTests` — the
+  types staging goes through: a revision is filled only when it is missing, and a fill that fails
+  leaves nothing behind; a folder's revision follows the folder's layout and stays the one staged
+  for the rest of a publication; a folder holding a link is refused; collection keeps what the
+  publication staged or found; a project's kind is its type read without regard to case, a video
+  plays its `file` only when that names a regular file inside the project, and a page keeps its
+  entry; managed files travel only for the properties the payload names, their revision is
+  named for what is copied, and the properties then point at the copies.
+- `LockScreenModeSettingsTests` — what the service keeps of each mode and when a mode's bound
+  playlist rotates, through whole updates, each row on a fixture of its own: a change of a mode's
+  sources writes the JSON and, for the wallpaper they show on all displays, the older key,
+  together, and a reset removes both; the sources come from the JSON, else the older key; a start
+  switches on each mode whose switch is kept on; a switch is kept on only once its mode showed
+  what it was asked for (the lock screen its first frame, the screen saver a selection with a
+  display), and written off at once when the mode is switched off; each mode's row says what its
+  update found, in the panel's words; and after an unlock, or the end of the screen saver, and
+  the settle delay, a bound playlist advances once in each slot (the all-displays slot, or each
+  display the mode or the desktop was last published on or that is online, else each display
+  with a source of its own, once whatever the case of its UUID), the lock screen's waiting while
+  the displays are away, none once its mode is switched off, and a mode without a bound playlist
+  starts no wait.
+- `LockScreenModePreferencesTests`, `LockScreenModeStatusTests` and
+  `LockScreenPlaylistRotationTests` — the types those settings go through: a mode's sources come
+  from its JSON, else the older key, and are stored and removed with both keys together, and its
+  switch is written off every time and on only when it is off; each mode's row follows its facts
+  (asked for, published on a display, past its first frame, failed, and whether every display
+  follows the desktop, which the screen saver's row asks only when the answer decides it); a
+  rotation advances the slots of the displays the mode or the desktop was published on or that
+  are online, else of each display with a source of its own, in sorted order and once whatever
+  the case of a UUID, and asks which displays are online only of sources per display; it waits
+  out the settle delay at utility priority, a newer wait of its mode replaces the older one, a
+  switch-off cancels only its mode's, a stop or the rotation's end cancels both, and a
+  notification hands its mode over only while the rotation observes.
+- `LockScreenLiveFeedTests` — lock-screen and screen-saver live media/audio exchange:
+  224-band unclamped `mmap` seqlock round-trip and clamped 128-bin web export, 250 ms
+  staleness expiry, deactivation and automatic reader recovery after file replacement;
+  media snapshot timeline interpolation, SceneScript vs Web playback numbering, legacy
+  `LockScreenScene` decoding and in-place renderer sharing; `LockScreenLiveFeedCoordinator`
+  lifecycle, zero-disk-write suppression of ordinary 1 Hz timeline ticks vs real seeks,
+  already-active desktop media replay, and immediate teardown on display sleep, pause or
+  extension exit. Layer-only demand copies desktop script choices without starting either
+  feed; repeated demand takes one snapshot, and stale replies or replies from another display
+  can't take its place. `LockScreenSceneLayerHandoffTests` covers the receiving side and the
+  bounded exchange; `LockScreenWallpaperServiceTests` distinguishes following the desktop
+  from independently selecting the same item.
+- `LockScreenPointerTrackerTests` — lock-screen hover cursor tracking: primary and
+  negative-origin multi-display CoreGraphics normalization with half-open border ownership,
+  AppKit-to-CoreGraphics fallback conversion, per-surface enter/move/leave deduplication
+  without spurious secondary-display wakes or exit-snap, eligibility restricted to active
+  unpaused lock-screen scenes and web surfaces (excluding previews, desktop settle surfaces,
+  screen savers, paused/held surfaces and plain videos), and adaptive active-FPS vs
+  stationary-backoff polling cadence. `ScreenSaverWebSurfaceTests` exercises live WebKit
+  synthetic DOM hover (`pointermove`/`mousemove`/`mouseenter`/`mouseleave`) at 2× Retina
+  device-pixel coordinates, element transitions, explicit exit, pause refusal and resume.
+  Not covered: live WindowServer cursor updates inside the sandboxed extension while macOS
+  shows the lock screen shield.
 - `LockScreenVideoPlannerTests` — which player plays a plain video on the lock screen: the
   AVFoundation layer when admission accepts the clip (the frame rate it was given takes no
   part), the WebM player for a file AVFoundation cannot open that the project's reader takes,
@@ -1080,6 +1257,20 @@ need an authorized runtime check
   and a muted clip with two enabled tracks keeps the platform's own choice. Whether
   switching the track on a playing clip disturbs its picture on a real output is not
   checked.
+- Spans, in `NativeVideoWallpaperHostSpanTests` over four displays and the span fake
+  (`FakeSpanVideoSurface`, shared with `DisplaySpanGeometryTests`): which display leads a
+  group (the display it is heard from, else one already playing the clip on its own and
+  following no one, else the lowest), each leader opening before any follower with its layout
+  over the group before a follower attaches, one read for the group, what turning span off
+  or on, moving the sound and a display leaving the group stop and open, and a leader that
+  cannot lend its player leaving each display its own; a follower's phase as it attaches and
+  after its leader's first picture, for every combination of the two surfaces' readiness,
+  paused offers and hidden displays; and a failed leader failing its followers while a
+  failed follower fails alone. `NativeVideoSpanPlanTests` takes the decision alone: a pair's
+  leader and the displays asked about, for every combination of where each display is heard
+  from and which already plays the clip alone, with span on and off; groups of three, groups
+  decided one by one in the order of their lowest display, the grouping by wallpaper and
+  admission key, each display's role, and the order displays open in.
 - The metadata-read bound, in the host suite with a hand-fired clock
   (`ManualSleeper`) and a read held open by a gate: a read that never returns is
   abandoned after the limit for its storage (8, 30 or 60 seconds, per class) and the
@@ -1205,8 +1396,9 @@ need an authorized runtime check
   factor 1 stay AVFoundation's gravity while Original size and a factor wait for the
   picture's size, and a position (the room is divided as the renderer divides it, an unusable
   one is held to the edge or the middle, and any position but the middle needs an explicit
-  frame because gravity centres); Fit with blurred backdrop is laid out exactly as Fit,
-  black bars and all, since the player has no blurred fill. The host suite checks the user's mode, factor and position reach
+  frame because gravity centres); Fit with blurred backdrop and Fill with blurred backdrop
+  are laid out as Fit and Fill respectively, keeping black bars since the player has no
+  blurred fill. The host suite checks the user's mode, factor and position reach
   a running surface without reopening or re-probing it, each display keeping its own, and the
   desktop-picture poster is drawn with the same layout (Fit leaves black bars, Original size is
   not scaled to the display, a factor zooms, a position puts the picture in its corner); the
@@ -1292,13 +1484,16 @@ never to `.shared`.
   `PanelErrorStateTests` (precedence, a cancellation is not shown, a bridge error dismissed by
   revision returns when it happens again, library and download failures stay dismissed until they
   recur, a cleared source re-arms its dismissal); `PanelPresentationTests` (injected and real
-  window visibility, the key and close hooks, a view losing its window counts as closing);
+  window visibility, the time the window was shown kept while it is covered and uncovered and
+  reset when it is ordered out, minimized or its app hidden, the key and close hooks, a view losing its window
+  counts as closing);
   `PanelStoreRevisionsTests` (each store's notification bumps only its own counter, posts from
   another instance or a background thread, nothing counted outside `start()`/`stop()`, a reader is
   told); `PanelInspectorObservationTests`; `PanelPreferencesTests` (the keys earlier builds wrote,
   favorites as the JSON of the sorted array, unreadable favorites read as none);
   `ExternalLinkTests` (every fixed and built link passes the allowlist, https to an exact host
-  without credentials or a port only, the opener reached only for an allowed link);
+  without credentials or a port only, the opener reached only for an allowed link, OhMyShot
+  offered from macOS 26 on and its website in Chinese for either Chinese);
   `TransferFormatTests`, `DragStepPumpTests` (the first value at once, later ones after 100 ms,
   never two steps in flight, the release waits for the step on its way and always saves, a
   deferred first step for a colour), `DisplayOptionsLoaderTests` (fetched only while Settings is
@@ -1317,26 +1512,35 @@ never to `.shared`.
   closed leaves the window whole), `ShellModelTests` (quick clicks end on the last page, Back to
   library, the typed target display, Recently used per display, one popover at a time, the import
   pill's memory, the Escape order, the inspector open with room and closed below 960 points until
-  the person chooses, what the split view writes back not counted as a choice, notices announced
+  the person chooses, the View menu's column toggles enabled only on a page that has the column
+  and never under the guide, what the split view writes back not counted as a choice, notices announced
   and expiring, the support prompt waiting behind the guide, a popover or a running apply),
   `ShellRenderTests` (the shell takes any window size in every language and appearance, full
   screen, Split View and minimum sizes, the window title and subtitle, the target menu and
   inspector toggle on library pages only, a banner never widening the layout, shrinking step by
   step with the inspector open, Command-F reaching the Settings search, the tabs in the toolbar,
-  the Now Playing bar's height and its details popover), `ShellBannersTests`,
+  the Now Playing bar's height and its details popover), `ShellBannersTests` (the error line's
+  Dismiss a 24-point square),
   `ShellSearchFocusTests`, `PanelTitleTests`,
   `CollectionEditorModelTests` (create, rename and delete with the inline name field and the
   confirmation sheet), `PanelShellTests` (choosing a Settings section ends the search, a reveal is
   adopted once, disclosures, the inspector choice and the library page remembered, the guide open
   until the flag is set) and `PanelShellActionsTests` (navigation, the first visit's Workshop and
   pixiv loads, the reopen report, the first-run flags, appearance and language choices, which tell
-  the bridge and re-read the open wallpaper's options).
+  the bridge and re-read the open wallpaper's options, and View › Show/Hide Filters and Wallpaper
+  Details titled for what the open panel shows, acting on it, and disabled with no panel, on
+  Settings and under the guide).
 - Language and theme: `PanelLocaleTests` (every shipped language resolved from its own bundle,
   integer and text arguments, reordered and repeated placeholders, a literal percent, English
   fallback, unformatted runtime lookups, the system region kept, the bound store driving the
   language), `SettingsSectionsLocalizationTests`, `PanelThemeTests`, `AccentPaletteTests` (every
-  token equal to the original algorithm's, readable fills, links and rings for every accent) and
-  `SurfacePaletteTests`.
+  token equal to the original algorithm's, readable fills, links and rings for every accent),
+  `SurfacePaletteTests` and `PanelFontTests`. `PanelButtonStyleTests` hold the buttons with
+  words to one look: a quiet button is the size of the main one beside it for the same words,
+  the inspector's Apply keeps its size when it gives up the accent, a card's own link sets the
+  label type at a 20-point click height while a link in text keeps its line, and a quiet button
+  or link with the destructive role takes the theme's danger colour in every tone and
+  appearance (checked on the colour the styles pick, not on drawn pixels).
 - Images: `PanelImagePipelineTests` (covers scaled and read only inside the library, a symlink out
   and a non-image refused, a replaced preview under a new stamp is another image, a cover that
   cannot be made falls back once to the downsampled preview, stills decoded to the view's size
@@ -1351,47 +1555,86 @@ never to `.shared`.
   `LivePreviewSchedulerTests`.
 - Installed and the library: `PanelLibraryActionsTests` (favorites, Show in Finder, selection
   slots, only Reapply restarting what the target shows, the target display taken when the user
-  asked, hiding after an apply, Apply to all displays and its rollback, the question before
+  asked, hiding after an apply (the first downloaded one included, unless a prompt is already
+  due), Apply to all displays and its rollback, the question before
   applying a scene Native Metal refused (the scene read again first: a refusal that no longer
   holds asks nothing, an unreadable scene asks with the remembered reason; Cancel keeps the
-  displays, Reapply and the shown scene ask nothing), previous and next,
+  displays, Reapply and the shown scene ask nothing), previous and next, Now Playing's Random
+  (another wallpaper, remembered in the panel's own playlists, never a held one, a mirror refused),
   playback, refresh, the held-wallpaper sentence and **Try again**, per-display host states and
   their exact retry), `PanelLibraryImportTests`, `PanelLibraryRemovalTests` (confirmation, no
   window means no deletion, one question for a batch, partial failures named),
   `PanelLibraryRowsTests` (rows joined with measured facts, covers only once stamped, a rescan that
-  replaced no preview leaves every row alone, 10,000 rows built once whatever else changes),
-  `PanelLibraryStateTests` (Now Playing, the target menu, display names, history, library counts,
+  replaced no preview leaves every row alone, 10,000 rows built once whatever else changes, and
+  background energy ratings rebuilding only when their revision moved),
+  `PanelLibraryStateTests` (Now Playing, Random needing a usable target and a wallpaper that is
+  not held back, the target menu, display names, the target the Apply
+  help names only with two or more displays that can take a wallpaper, history, library counts,
   the update dot, the issue report's facts, the changed properties it lists without typed text
-  or paths and capped, and the files a check found missing), `PanelCollectionActionsTests`,
-  `LibrarySortTests` (Last used with never-used wallpapers last either way),
+  or paths and capped, marked not applied only while they wait for Apply changes, and the files a check found missing), `PanelCollectionActionsTests`,
+  `LibrarySortTests` (Last used with never-used wallpapers last either way, Most used by duration then activation count with never-used wallpapers last either way, Energy use with unrated wallpapers last either way),
   `LibraryFilterTests` (search folding case, accents and width; author and description; a
   Workshop link, or an installed id, matching only that id, and a number no wallpaper has
   for its id searched as words; a collection's name), `LibrarySelectionTests`
   (ticks, ranges and the hold-and-sweep gesture),
   `LibraryGridGeometryTests`, `LibraryTileRulesTests` (which empty state names what hides the
   tiles, a Workshop link or id that is not installed among them, but not an id being typed or one
-  too short for Discover to look up), `TileGridLayoutTests` (at least three
-  columns, arrow keys held at the ends), `InstalledBrowserModelTests` (the reopen state and its
+  too short for Discover to look up; a wallpaper in the library never wears the tick's symbol or
+  the accent disc in any tone, appearance or accent, a mark for what the wallpaper is or has looks
+  the same in every tone, season and appearance, and every tile mark is an SF Symbol), `TileGridLayoutTests` (at least three
+  columns, arrow keys held at the ends, and the key rule: Return or Space a click and
+  Command-Return the double click where the grid has one; that the Steam Workshop and pixiv pages
+  give their grids one is checked by hand in [manual smoke](manual-smoke.md)),
+  `InstalledBrowserModelTests` (the reopen state and its
   cadence, Favorites and collections as views, a 10,000-wallpaper library filtered as the user
-  types, Last used following the history and the search reading descriptions, links and
+  types, Last used following the history, Most used following usage updates and refreshing on return across reopen, Energy use following background ratings and surviving reopen, and the search reading descriptions, links and
   collection names, each empty state and its recovery, a typed id saying it is not installed only
   once pasted, confirmed with Return or restored, covers, the selection's life, clicks, keys, Delete, batch actions and notices, the sweep
   and edge scrolling, every tile on screen playing its preview and the hover-only setting, the
   import popover and pill) and
-  `InstalledPageRenderTests` (the page, footer, empty states and popovers in every language and
-  appearance at the narrowest column, the scroll offset restored).
-- Inspector: `InspectorPolicyTests`, `InspectorWordingTests`, `InspectorInputTests`,
-  `InspectorFlowTests` (Preview with unsent text, Restore all defaults, sections, the app's words
+  `InstalledPageRenderTests` (the page, footer, empty states, an empty collection among them, and
+  popovers in every language and appearance at the narrowest column, the first read of the
+  library said by the grid with no footer and no system spinner, the scroll offset restored, the
+  views row and Play side by side inside the narrowest page column in every language with the
+  collection keeping a readable name and its whole name as the tooltip).
+- Inspector: `InspectorPolicyTests` (among its rules, the Revert and Apply changes footer and its
+  accent Apply changes only while an edit waits, and the Scale percentage slider offered for a
+  scene or a video and not for a web page), `InspectorWordingTests` (among its sentences, what draws
+  the wallpaper said in words, with the renderer's id kept as it is on the detail line; a reported
+  problem leads the line and is never said to play; nothing named before the runtime reports it,
+  and no such line promised for a web page; a collapsed display card's summary, part by part,
+  with the frame-rate limit named in place of the rate and what waits left to the Not applied
+  mark), `InspectorInputTests` (among the typed numbers, the Scale percentage slider as
+  the scale factor in whole percentages from 10 to 100 that asks for nothing where the factor
+  already holds the thumb, a value asked for twice waiting for both of its saves, the
+  Modified and Not applied pills drawn at the width a row counts for them in every language, so
+  neither moves a control), `InspectorEngineOptionsTests` (among the engine rows, the section open
+  for an option that waits even at its default, Not applied for
+  an option that waits and Modified for a saved one),
+  `InspectorFlowTests` (Preview with unsent text, Restore all defaults, sections and display cards
+  collapsed beside another display unless a value waits, which `InspectorRenderTests` also opens
+  when it is staged later from another card, the app's words
   against an author's markup, host states as text, file and folder notes, every symbol drawn
-  exists), `InspectorSliderTests` (VoiceOver, keys and the pointer each reach the saved edit; a
+  exists, and Apply, Reapply and Resume download each with a symbol of its own that is not
+  Play's), `InspectorSliderTests` (VoiceOver, keys and the pointer each reach the saved edit; a
   drag previews and the release saves once; colours saved after a quiet period),
   `InspectorRenderTests` (the inspector and the whole panel with it open at 760×560 in every
-  language; a slider's VoiceOver, key and pointer changes reach the bridge),
+  language, and the inspector with edits waiting, footer and Not applied marks included; a switch
+  kept on its line whichever mark its row shows, Restore default beside it; the footer drawn and said
+  aloud only while an edit waits; the Compatibility card's renderer lines, with a problem, wrap in the narrowest column
+  in every language; the Presets and Collections cards' buttons (Apply, the Delete confirmation, the
+  name forms) as wide in the narrowest column as with all the room they want, in every language;
+  a slider's VoiceOver, key and pointer changes reach the bridge; a display card's Scale
+  percentage slider sends the scale factor at a key press and at the release of a drag, shows it in
+  the field beside it at once, and asks for the older factor again when a step is taken back before
+  it is answered; the row whose
+  edit brings the footer in scrolled clear of it, and Apply changes and Revert said aloud once done),
   `PropertyLabelDocumentTests` (the label allowlist: entities, emphasis, colours, lists, broken
   markup, scripts and controls dropped, links only to allowed hosts, registered images only,
   limits), `PlacementGeometryTests`, `PlacementDraftsTests`, `PresetsBarStateTests` and, on the
   controller, `PanelPropertyRowsTests` (author markup reduced to words, engine tokens as readable
-  and translated words, the curated phrases, modified marks, Restore all and Apply availability,
+  and translated words, the curated phrases, modified marks and Not applied ahead of them for a
+  value that waits, Restore all and Apply availability,
   display cards, measured folders, relabelling in a new language, audio and media delivery status),
   `PanelPropertyDraftTests`, `PanelPropertyFilesTests`, `PanelPropertyPreviewTests` (described
   under Preview), `PanelDisplayPositionTests` (one axis at a time, refused values reach no bridge
@@ -1405,7 +1648,9 @@ never to `.shared`.
   `SceneReportsTests` and `WallpaperEditorStateTests` (locale scaling, invalid raw text,
   independent drafts, held drag steps).
 - Steam Workshop and downloads: `PanelWorkshopActionsTests`, `PanelWorkshopSubscriptionsTests`,
-  `PanelWorkshopTileTests`, `PanelWorkshopUpdateTests`, `PanelDownloadActionsTests` (Download and
+  `PanelWorkshopTileTests` (an installed item's Apply offered where its double click applies, and
+  Reapply where the target shows it, its help naming the target only with two such displays),
+  `PanelWorkshopUpdateTests`, `PanelDownloadActionsTests` (Download and
   apply and the display it targets, retained requests, the account stage, secrets reaching only
   the job that asks, pause, cancel, retry, clearing, logging out, locating a copy, reinstalling),
   `PanelDownloadQueueTests` (the toolbar button's ring, speed, percent and time left, pixiv saves
@@ -1413,13 +1658,18 @@ never to `.shared`.
   `WorkshopListStateTests`, `WorkshopBrowserModelTests` (the search pause, pasted links and bare ids,
   sorts and filters, lists and authors, pagination that never navigates and clamps to Steam's page
   limit, double clicks, the remembered scroll offset), `WorkshopPreviewCoordinatorTests` (stills
-  first, animations only for tiles on screen, released when hidden), `WorkshopInspectorTests`,
-  `WorkshopItemDownloadTests`, `TileDownloadStateTests`, `ResultPagerTests`, `DownloadsModelTests`
+  first, animations only for tiles on screen, released when hidden), `WorkshopInspectorTests` (an installed
+  wallpaper leads with Apply and ends with Move to Trash; neither for any other item),
+  `WorkshopItemDownloadTests`, `TileDownloadStateTests` (a paused ring's mark told apart from a
+  waiting one's, the cross shown on hover or keyboard focus only by a ring whose click cancels), `ResultPagerTests`, `DownloadsModelTests`
   and `DownloadDialogResolutionTests` (the download dialog's stages, Not now, the hand-off card, a
-  rejected account, late failures, the first-run guide keeping its own sign-in), and
+  rejected account, late failures, the account requirement shown only until a Steam account is
+  signed in), and
   `WorkshopBrowserRenderTests` (the page, inspector, empty states, dialog stages and Downloads list
-  in every language at both sizes, shrinking with the inspector open, a tile's VoiceOver label, a
-  download that resumes or pauses with the Downloads list open redrawn in place), and
+  in every language at both sizes, shrinking with the inspector open, a tile's VoiceOver label and
+  its caption's tooltip with the whole title, an
+  installed item's Apply reached by VoiceOver with Move to Trash below it, the Apply and Reapply
+  buttons keeping their whole label in the narrowest column, a download that resumes or pauses with the Downloads list open redrawn in place, the loading grid's ring with no system spinner, the dialog's bar with no system one while Steam is contacted and while a started download does not know its size), and
   `WorkshopSearchTranslationTests` (a search typed in Chinese sent in English while the field keeps
   it, **Search “…” instead** kept for a sort and by a reopened panel and the text translated
   again once another was searched, a click on a replaced line ignored, the page and the
@@ -1433,10 +1683,27 @@ never to `.shared`.
 - Lazy lists: `scripts/tests/test_panel_lazy_lists.py` fails for a `LazyVStack`, `LazyHStack`,
   `LazyVGrid`, `LazyHGrid` or `List` that draws more than one top-level `ForEach`, the shape that
   kept a resumed download's row stale; a `ForEach` inside a separate subview is not seen by it.
+- Design tokens: `scripts/tests/test_panel_design_tokens.py` fails for a raw font size
+  (`.system(size:)`, `systemFont(ofSize:)`, a system text style) or a raw colour (`.black`,
+  `.white`, a named hue, `Color(red:)`, `.secondary`, `.tertiary`) in a panel file outside `Theme/`
+  that its allowlists do not name, and for an allowlisted file with none left, so the lists only
+  shrink; shadows and alpha masks are skipped. A raw value added to a file already listed is not
+  caught until that file is migrated.
+- Progress indicators: `scripts/tests/test_panel_progress_indicators.py` fails for a
+  `ProgressView` under `App/Views/` given no `value:` (a system spinner or bar of unknown length,
+  or a `timerInterval:` one), which keeps animating in a hidden window and with Reduce Motion.
+  `ProgressBarRenderTests` checks that the panel's `ProgressBar` without an amount is no system
+  indicator, carries the label its place gives it, and stands at the system bar's height at the
+  regular and small control sizes. That the bar and the ring stop in a hidden window and with
+  Reduce Motion is read from the code, not tested.
 - pixiv: `PanelPixivActionsTests`, `PixivPanelStateTests`, `PixivBrowserModelTests`,
   `PixivListSummaryTests` and `PixivBrowserRenderTests`; see [Pixiv](#pixiv).
 - Settings: `SettingsSearchTests` (matches, counts, folding disclosures, the panel's language, the
-  first-sentence note), `SettingsEditingModelTests` (a control shows its draft until its change
+  first-sentence note), `SettingsSearchRenderingTests` (refining results without repeated system
+  reads, returning to the top after query changes, section reveals and widget-workspace searches,
+  preserving disclosure choices when clearing a broad search, and reaching the last matching
+  section by scrolling),
+  `SettingsEditingModelTests` (a control shows its draft until its change
   has run, a refusal snaps back and reaches the banner, controls wait while the Mac is busy except
   the one whose change runs, appearance and language never wait, a new snapshot keeps disclosures
   and the scroll position), `SettingsEntryControlsTests`, `QuickSettingsTileTests`,
@@ -1451,20 +1718,34 @@ never to `.shared`.
   each rule's row says In effect now, the published state reaches the panel's readers),
   `PanelStorageActionsTests`, `StorageSettingsModelTests`,
   `AboutSettingsTests`, `UpdatePresentationTests`, `PanelSupportPromptTests`,
-  `DisplaysSettingsModelTests`, `DisplaysSettingsDraftsTests`, `DisplaysRowLayoutTests`,
+  `DisplaysSettingsModelTests`, `DisplaysSettingsDraftsTests`, `DisplaysRowLayoutTests` (a label
+  column as wide as its widest label in every language, on one line beside its control and above
+  it without room),
   `PanelDisplayActionsTests`, `PanelDisplayLayoutActionsTests`, `PanelAutomationActionsTests`,
   `PanelPlaylistActionsTests`, `PanelPlanActionsTests`, `PlaylistEditTests`,
   `PanelHotKeyActionsTests`, `ShortcutsRecorderModelTests` (only the recording row takes a press, a
   registered shortcut's press is read as its combination and never runs its action),
   `LibrarySettingsPresentationTests`, `SettingsSectionsRenderTests` and `SettingsBRenderTests`
-  (every section in the narrowest and widest column, light and dark, in every language).
-- First-run guide and the one-time prompts: `FirstRunModelTests`, `FirstRunDraftTests`,
-  `SteamSignInPhaseTests`, `SupportPromptPresenterTests`, `WelcomeRenderTests` and
+  (every section in the narrowest and widest column, light and dark, in every language; a
+  display's Scale percentage slider moving one percent per arrow key and sending each step, a
+  step taken back before the first is saved included).
+- First-run guide and the one-time prompts: `FirstRunModelTests` (**Skip setup** ending the
+  guide from every page but Start and keeping what applied, unsaved drafts sending it to the
+  Start recap instead and saving nothing, Escape as Skip setup while the guide is open),
+  `FirstRunDraftTests` (five steps, the recap's Steam row naming a signed-in account or the
+  first download), `SupportPromptPresenterTests`, `WelcomeRenderTests` (Skip setup beside the
+  progress dots in every language and absent on Start, Escape in the window pressing it, the
+  Start lead changing while drafts are not saved, the Tips page's Steam links only while no
+  Steam account is signed in) and
   `PanelPerformanceDataTests` (the Settings switch round-trips and **Show in Finder** writes the
   report it would send, the performance data question asked once of someone who finished the
   guide earlier and answered from the presenter, the guide answering it only once its
   Preferences page was shown and committing its switch as a draft). `PanelSupportPromptTests`
-  and `SupportPromptPresenterTests` also cover the Discord invitation: **Join Discord** opens
+  and `SupportPromptPresenterTests` cover the support offer waiting a day after the apply that
+  earned it and then for the window to be shown again (a window shown before the mark
+  is not interrupted), a replayed guide holding it until it ends, and the end of a first-run
+  guide holding every prompt until a later day while the offer stays pending. They
+  also cover the Discord invitation: **Join Discord** opens
   https://mmfoundation.dev/discord in English and Chinese and ends it, **Not now** spends it
   without opening anything, a refused link keeps the sheet up, and **Join Discord** in About
   answers it; `WelcomeRenderTests` lays its sheet out in every language.
@@ -1483,15 +1764,21 @@ never to `.shared`.
 - Menu bar panel: `StatusPanelControllerTests` (over a fixture `StatusPanelSource`: the buttons
   send the menu's own commands for the chosen display, the heart and the sound act on the shown
   wallpaper, an empty display refuses them, window actions close the panel before they act, a
-  failure shows until an action succeeds; nothing is read before `start()` or after `stop()`, the
-  volume is read once per snapshot, the batch stays while open and the next opening avoids it, the
+  failure shows until an action succeeds; the scaling mode and factor follow the chosen display,
+  change only that display when another shows the same wallpaper, show at once after a save and
+  stay on a refusal, and a factor no control offers is never sent; nothing is read before
+  `start()` or after `stop()`, the volume is read once per snapshot, the batch stays while open and the next opening avoids it, the
   caption stays with the batch on show, only covers on show are stamped; the Settings choice of
   what a click opens is saved and reset, a favorite saved from the menu bar reaches an open
-  control panel, and a sound edit of another wallpaper leaves the inspector's options and drag in
-  place; the real `AppDelegate` quit route with no renderer closes the panel before termination
+  control panel, and a sound or scaling edit of another wallpaper (the mode saved, the factor
+  edited and applied) leaves the inspector's options and drag in place; the real `AppDelegate` quit route with no renderer closes the panel before termination
   and lets main-actor cleanup run inside an injected, bounded termination wait) and
   `StatusPanelRenderTests` (every control reachable by VoiceOver, the display picker
-  only with two displays, the width in every language and a height under 820 pt). The pure model
+  only with two displays, an empty display's line not pointing at a switcher that is empty, the
+  Scaling mode menu naming the display's mode and the Scale percentage slider reading a zoom's own
+  percentage at the top, two key steps taken at once both sent, the width in every language with
+  the longest scaling mode and a height under 820 pt). `InspectorInputTests` covers the slider's
+  readout rule (`ScaleSlider.readout`). The pure model
   is `StatusPanelModelTests` (Automation). Not covered: the real status item and popover (click
   routing, the closing click, the first click while the app is inactive, Escape and Tab, VoiceOver's
   Show Menu action), actual process termination, `AppDelegate+StatusPanel`'s answers over the live
@@ -1511,10 +1798,12 @@ on-screen window and are on [manual-smoke.md](manual-smoke.md).
 `PixivPanelStateTests`, `PixivBrowserModelTests`, `PixivListSummaryTests`,
 `PixivBrowserRenderTests`) cover decoding of pixiv's answer shapes, search and ranking addresses, ratings
 including R-18 and R-18G, request pacing, the session cookie reaching
-`https://www.pixiv.net` only, sign-in, log out, a keychain refusal and expiry
+`https://www.pixiv.net` only, sign-in, log out (and one the keychain refuses), a keychain refusal and expiry
 against an in-memory store, resumable thumbnail and download transport, the
 download queue (concurrency, cancel, retry, shutdown) and packaging (sniffed
-formats, scaled display copies, staging reclaim). None of it reaches pixiv: its
+formats, scaled display copies, staging reclaim), the loading page's ring with no
+system spinner, and the inspector's Pause download and Cancel taking Download's height
+when a save starts, with the panel's bar and no system one while the size is unknown. None of it reaches pixiv: its
 signed-in answers and the real sign-in page are not covered
 ([pixiv](../features/pixiv.md#verification)).
 
@@ -1522,10 +1811,13 @@ signed-in answers and the real sign-in page are not covered
 
 `PlaylistPlannerTests` (candidates, order, shuffle rounds, day/night boundaries),
 `PlaylistStoreTests` (persistence, custom intervals, the trigger defaulting for older
-records and starting a fresh wait, reordering, plans copied
-across displays and detached on manual edit, cleanup when wallpapers or
-collections go, a shuffle round kept across a relaunch and dropped with its playlist,
+records and starting a fresh wait, which edit of each stored field restarts the wait and which
+the shuffle round, with all an edit changes saved by the time the store posts, reordering, plans
+copied across displays and detached on manual edit, cleanup when wallpapers or collections go (a
+new revision only for a display whose playlist named a deleted wallpaper), a shuffle round kept across a relaunch and dropped with its playlist,
 Random Wallpaper's own round per display and pool, kept apart from the playlist's),
+`DisplayPlaylistTests` (the same rows asked of the playlist itself: what an edit restarts and what
+deleting wallpapers leaves of it),
 `PlaylistSchedulerTests` (fake clock, library and activation;
 no renderer: failure cooldowns, paused catch-up, a newer manual command
 outranking a failed automatic switch, a rotation yielding to a waiting Apply, a manual choice holding a
@@ -1537,6 +1829,17 @@ a rotation that waits for videos, against a fake video host: the change made whe
 starts over, the limit reached on the scheduler's own timer fired by hand, the wait noted for
 the panel, a pause, a display out of sight, a hand-chosen wallpaper and Change now, and one
 change per display for one end),
+`PlaylistSchedulerRotationTests` (the same scheduler with a command slot the test holds and a
+count of the questions it asks: what one evaluation does for a timed rotation, including a date
+written for one display, or a display dated for the first time, never making another display
+change twice in that pass, and whether a display is out of sight asked only when the answer
+decides it; and, for each reason against everything its turn can find, whether a change that
+waited for its turn is still made; kept apart from `PlaylistSchedulerTests`, which CodeScene
+already flags for its number of functions),
+`PlaylistRotationStepTests` (the step one evaluation takes for a timed rotation: every deadline
+against every state, and when it asks whether the display is out of sight),
+`PlaylistChangeReasonTests` (whether a change that waited is still made: every reason against every
+state, and what each reason asks, in order),
 and in Panel `PanelPlaylistActionsTests` and `PanelPlanActionsTests` (settings reach the
 named display's playlist, values no control offers are refused, button and drag sorting
 with a stale drag refused, Resume, Change now, clearing only the named display's history,
@@ -1647,6 +1950,10 @@ turned off, are in the [manual smoke](manual-smoke.md) and have not been run.
   quarantine scope and explicit discard. `SteamCMDReportedFailureTests` — which
   reported reasons count as credential rejection and which are only a connection
   that can be retried.
+- `SteamCMDOutputReadingTests` — what one line of SteamCMD's output says, whole or
+  unfinished, signing in or not, for an item or the shared assets: the Steam Guard
+  method it names, a saved sign-in Steam no longer takes, and the one failure,
+  prompt, transfer or step it signals, in the order its phrases are judged.
 
 Not covered: whether Valve's current distribution passes this Mac's policy. The
 opt-in `SteamCMDLiveInstallTests` check that with a temporary native package
@@ -1656,17 +1963,30 @@ install and a no-login smoke run (see [README.md](README.md#opt-in-layers)).
 
 `SupportPromptStoreTests` — a downloaded wallpaper qualifies only after a
 successful activation, a pending prompt survives relaunch and further downloads,
-and a presented prompt never returns. Across the six prompts: one a day in
-priority order, the performance data question only for someone who finished the
+and a presented prompt never returns. The support offer waits a day after the apply
+that earned it (a relaunch keeps the clock, a later apply does not restart it, a
+window shown before the mark waits to be shown again, and an offer saved
+by an earlier build without the time is due at once). Across the six prompts: one a day
+in priority order and none on the day the first-run guide ended, the performance data question only for someone who finished the
 guide without it, the battery question right after it, only with a battery, a battery use
 now or since launch (not saved across launches), a wallpaper playing and nothing chosen,
 once for good and spent by the guide or a choice elsewhere, the subscriptions offer only for someone signed in to Steam who
-finished the guide without meeting the import (spent by the guide's card or a Steam
+finished the guide without meeting the import (spent by an earlier guide's card or a Steam
 Community sign-in), the star prompt after 14 days and 5 days of use (one day counts
 once) and not after the star was chosen, the Discord invitation after 21 days and 7 days
 of use, last of all and once for good, not after joining from About or the Help menu, and
 state saved by earlier builds still loads (before the invitation, with it unspent). `Support/` also holds the shared fixtures
 (`TemporaryDefaults`, `TestAppLanguage`, bridge snapshots).
+
+`StrictJSONValueTests` — a Boolean is never read as a number and a number never as a
+Boolean, for Swift values, `NSNumber`s and what `JSONSerialization` and a property list
+hand back; a whole number refuses a fraction, an infinity, NaN and a value no `Int` holds.
+
+`RawJSONSchemaTests` — each field rule (a Boolean, one of an enum's raw values, a whole
+number, a finite number, a string, a list of strings, an object, any of them or `null`)
+takes its own kind of value and no other; a schema refuses a key it does not have before it reads a value,
+lets an absent field pass, and names the keys that lead to the field that broke it, also
+through an object inside.
 
 ## Telemetry
 
@@ -1725,7 +2045,10 @@ without presenting a desktop window. It covers the page contract (`WebWallpaperP
 `srcdoc` and script-created frames), property payloads and file staging
 (`WebWallpaperPropertyPayloadTests`), the author API (`WebWallpaperAuthorAPITests`:
 audio, the silence a listener with Audio response off hears, media, random-file and
-directory listeners), audio delivery, output and
+directory listeners, and what a page asks its host for as it loads, gains and loses
+listeners, is paused or suspended and its two settings change, each reported only when
+it changes and audio before media), what a page asks for from every combination of the
+six facts that decide it (`WebWallpaperPageDemandTests`), audio delivery, output and
 single-owner rules (`WebWallpaperAudioMediaTests`, `WebWallpaperAudioOutputTests`,
 `MirrorAudioOwnershipTests`), host lifecycle, crash budget and reload
 recovery (`WebWallpaperHostLifecycleTests`, `WebWallpaperRecoveryTests`),
@@ -1768,10 +2091,12 @@ unless `scripts/we_reference.py render` hands it real pages to draw. Detail and 
 
 - `WorkshopStoreTests` — pagination follows the displayed query until a draft is
   submitted; a failed page or submission retries its own query; superseded and
-  racing requests cannot publish over a newer search; pages are Steam's own pages
-  served from cache, capped at Steam's page limit, with the next page prefetched;
-  the sidebar defaults match Wallpaper Engine's; Recently updated reaches Steam as
-  `lastupdated` with the search text and tags.
+  racing requests cannot publish over a newer search; a search replaced before it
+  reached Steam is never shown for its replacement; a page asked for just before a
+  newer search, answered after it, never fills the newer search's cache; pages are
+  Steam's own pages served from cache, capped at Steam's page limit, with the next
+  page prefetched; the sidebar defaults match Wallpaper Engine's; Recently updated
+  reaches Steam as `lastupdated` with the search text and tags.
 - `WorkshopSearchLanguageTests` — which language a search reads as: Simplified and
   Traditional Chinese told apart by their characters, Japanese from kana and from kanji the
   recognizer is sure of, Korean from Hangul, mixed text read by its CJK characters, English
@@ -1810,11 +2135,15 @@ unless `scripts/we_reference.py render` hands it real pages to draw. Detail and 
   collection's order, collections marked on browse pages, the sidebar's rules on
   unfiltered pages, age-rating sampling of collections, every subscription page
   read with the session, a page whose entries cannot be read failing instead of
-  passing for empty, the store's back history, sign-in, ended session and
-  sign-out, the session saved for the next launch and removed with it, an expired
-  cookie renewed with Steam's renewal token before a read (and a refused renewal
-  ending the session; `SteamWebSessionTests` covers which token is kept and when a
-  cookie needs renewing), and a pasted link or id: one tile that no sidebar filter hides, no
+  passing for empty, the store's back history, sign-in, ended session (including a
+  redirect to Steam's SSR `/login/home/` page or an anonymous SSR page, forgetting the
+  session, clearing stale personal tiles and reading public lists anonymously) and
+  sign-out (a refused one keeping the account and its list), the session saved for
+  the next launch and removed with it, an expired
+  cookie renewed through `jwt/ajaxrefresh` and `login/settoken` before a read (and a
+  refused renewal or untrusted transfer address ending the session; `SteamWebSessionTests` covers which token is kept, when a
+  cookie needs renewing, rotated renewal tokens and a saved session another build saved being emptied;
+  `WebSignInPolicyTests` (Panel) what the sign-in window may load and its companion cookie domains), and a pasted link or id: one tile that no sidebar filter hides, no
   browse page read, failures on the normal retry path, other sources ignoring the
   id, and a browse page whose markup changed: listed from its links or the ids in
   its renamed data, an id Steam does not serve left out, paging estimates, the
@@ -1841,8 +2170,8 @@ unless `scripts/we_reference.py render` hands it real pages to draw. Detail and 
 ### Downloads
 
 `DownloaderTestCase` is shared by `DownloadQueueTests`, `DownloaderLifecycleTests`,
-`DownloaderSessionTests`, `DownloadTelemetryTests`, `SteamCMDRuntimeValidationTests`
-and `WorkshopDownloadPersistenceTests`:
+`DownloaderOutputReactionTests`, `DownloaderSessionTests`, `DownloadTelemetryTests`,
+`SteamCMDRuntimeValidationTests` and `WorkshopDownloadPersistenceTests`:
 
 - Queue: private terminals per job; transfers side by side up to the slot limit
   once the first sign-in is accepted; serial order without a saved sign-in; a
@@ -1851,14 +2180,13 @@ and `WorkshopDownloadPersistenceTests`:
   running one); FIFO handoff after failure or cancel; shutdown never launching
   queued work. The ceiling is clamped to 1–6, persists across relaunch and
   reaches Swift from the Settings select as a number.
-- Sign-in and ownership: per-job secrets, saved-sign-in handoff and relaunch
-  without resubmitting secrets, account switching never restoring the previous
-  account's credentials, stale credential rejections not erasing a newer session,
-  ownership checks (owned, missing, unconfirmed, split output), and an anonymous
-  account unable to start a download.
+- Sign-in: per-job secrets, saved-sign-in handoff and relaunch
+  without resubmitting secrets, which names are Steam login names (email addresses and a
+  leading underscore included, `anonymous` never), account switching never restoring the previous
+  account's credentials, stale credential rejections not erasing a newer session, and an
+  anonymous account unable to start a download.
 - Menu bar line (`testMenuBarCountsOnlyTransfersThatAreMovingOrWaiting`): a running job and a
-  waiting one count, a pausing job (still holding its slot), a paused one and the sign-in
-  job do not.
+  waiting one count, a pausing job (still holding its slot) and a paused one do not.
 - Content: staging reclaim limited to directories nothing is writing to,
   partial content never published on cancel or incomplete download, scene-asset
   installation keeping only validated assets, pause and checkpoint recovery of
@@ -1866,13 +2194,13 @@ and `WorkshopDownloadPersistenceTests`:
 - Free space (`DownloaderLifecycleTests`, injected disk): a download that cannot
   fit fails before SteamCMD launches with the needed and available sizes, Try again
   checks again, partial data already staged lowers the requirement, and an unknown
-  size, an unreadable disk or a sign-in-only run never blocks; an important-usage
+  size or an unreadable disk never blocks; an important-usage
   figure of 0 does not hide the plain free space. Scene assets use a
   fixed floor whatever is staged, since their depot download starts over; a
   checkpoint an earlier version kept is deleted, not restored. Depot progress is
   the network bytes against the (compressed) size SteamCMD names, never the
-  folder's larger weight, and the reported folder, backslashes and all, is used
-  only inside the run's own staging.
+  folder's larger weight. The reported folder, backslashes and all, is used only
+  inside the run's own staging (`DownloaderStorageTests`).
 - Retry (`DownloaderRetryTests`, scripted runtime counting its launches): a
   timeout after the sign-in is retried in the same staging without a new prompt
   and then completes; the budget is three retries, but a silent stall is
@@ -1885,6 +2213,16 @@ and `WorkshopDownloadPersistenceTests`:
   failure line is judged only once whole, whether a read stops before its reason
   or the process ends without a newline. Real SteamCMD output for a dropped
   connection is not covered.
+- Output reactions (`DownloaderOutputReactionTests`, the shell stand-in on a real
+  terminal): a refusal SteamCMD words as a whole line gets the diagnosis of the
+  bracketed reason it stands for (an item the account may not have, one that
+  cannot be downloaded, shared assets that cannot be installed) and is not
+  retried; `Access Denied` before Steam takes the sign-in and a failed depot on
+  an item's run let the download finish; a sign-in rejected in a whole line ends
+  the sign-in as a credentials failure that can be tried again; a saved sign-in
+  refused on the line that asks for the password asks for it; a saved sign-in
+  shows as signing in, and once Steam has taken it, sign-in and update lines no
+  longer move the job back from its transfer.
 - Sleep and wake (`DownloaderRetryTests` on an injected clock and a frozen byte
   meter; `DownloadQueueTests` with a private `NotificationCenter`): a transfer
   silent for the grace period after a wake is relaunched in the same staging without
@@ -1918,6 +2256,13 @@ and `WorkshopDownloadPersistenceTests`:
   an item Steam no longer serves (the installed folder untouched), an Application,
   the current version queued through the ordinary queue, and a repeat while a
   download runs or waits for setup doing nothing.
+- `WorkshopDownloadStageTests` — which prerequisite a download request waits for:
+  every combination of a QR sign-in, SteamCMD missing or busy, a refused request, an
+  account name, consent to the shared assets and a request that needs them, and which
+  of SteamCMD's state and the need for the shared assets the decision asked about, in
+  order. `NativeWorkshopDownloadTests` asks a real store the same for every
+  combination, as one store is brought from no QR sign-in and no SteamCMD to SteamCMD
+  being checked again.
 - `WorkshopApplyOnArrivalTests` — Download and apply with the two-display test
   bridge and `finishInstall` standing in for the arrival: the wallpaper applied once
   and only on the asked display; the person's own choice for that display, made

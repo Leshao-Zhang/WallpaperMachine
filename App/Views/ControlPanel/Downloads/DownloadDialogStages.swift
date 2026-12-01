@@ -38,6 +38,38 @@ private extension View {
   }
 }
 
+/// What a Steam download needs, with where to get it, while no Steam account is signed in on this
+/// Mac (`DownloadsModel.showsAccountRequirement`). The welcome guide asks for no account, so a
+/// first download is where most people read this. Both links open Steam in the browser, so they
+/// wear the external-link symbol, as `helpLink` does.
+private struct AccountRequirementNote: View {
+  @Environment(PanelController.self) private var controller
+  @Environment(\.panelTheme) private var theme
+
+  var body: some View {
+    if controller.downloads.showsAccountRequirement {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Downloading from Steam needs a Steam account that owns Wallpaper Engine.")
+          .dialogNote(theme.surface.muted.color)
+        HStack(spacing: 14) {
+          Button {
+            ExternalLink.open(ExternalLink.steamJoin)
+          } label: {
+            Label("Create a Steam account", systemImage: "arrow.up.right.square")
+          }
+          Button {
+            ExternalLink.open(ExternalLink.wallpaperEngineStore)
+          } label: {
+            Label("Buy Wallpaper Engine", systemImage: "arrow.up.right.square")
+          }
+        }
+        .buttonStyle(.panelLink)
+        .font(.system(size: 12))
+      }
+    }
+  }
+}
+
 // MARK: - Setup
 
 /// Install SteamCMD, or point at a copy that is already there.
@@ -48,6 +80,11 @@ struct DownloadSetupStage: View {
   var body: some View {
     let setup = controller.steamSetup
     VStack(alignment: .leading, spacing: 12) {
+      AccountRequirementNote()
+      if let qr = controller.steamQRSession {
+        SteamQRSignInSection(session: qr) { controller.downloads.continueDownload(includeResources: false) }
+        Divider()
+      }
       Text(
         "SteamCMD is Valve’s download tool. Install it here, or point to a copy you already have. Installing it does not sign you in."
       )
@@ -162,30 +199,65 @@ struct DownloadAccountStage: View {
   @Environment(PanelController.self) private var controller
   @Environment(\.panelTheme) private var theme
   @Bindable var session: DownloadsModel.Session
-  var focus: FocusState<DownloadDialogView.Field?>.Binding
+  var focusRequest: Int
 
   var body: some View {
     let working = controller.isBusy(
       PanelActionCoordinator.key("continueDownload", id: session.target))
-    let trimmed = session.account.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let qr = controller.steamQRSession, let account = qr.accountName {
+      signedInWithQRCode(account: account, working: working)
+    } else {
+      accountForm(working: working)
+    }
+  }
+
+  /// Signed in with a QR code, the download needs no account name: Continue hands the request
+  /// back to the queue, which refused it before.
+  private func signedInWithQRCode(account: String, working: Bool) -> some View {
     VStack(alignment: .leading, spacing: 12) {
+      Text("Signed in as \(account)")
+        .font(.system(size: 12, weight: .medium))
+      DialogActions {
+        EmptyView()
+      } trailing: {
+        Button("Not now") { controller.downloads.closeDialog() }
+          .keyboardShortcut(.cancelAction)
+        Button {
+          controller.downloads.continueDownload(includeResources: false)
+        } label: {
+          Label("Continue", systemImage: "chevron.right")
+        }
+        .buttonStyle(.panelPrimary)
+        .keyboardShortcut(.defaultAction)
+        .disabled(working)
+      }
+    }
+  }
+
+  private func accountForm(working: Bool) -> some View {
+    let trimmed = session.account.trimmingCharacters(in: .whitespacesAndNewlines)
+    return VStack(alignment: .leading, spacing: 12) {
+      AccountRequirementNote()
+      if let qr = controller.steamQRSession {
+        SteamQRSignInSection(session: qr) { controller.downloads.continueDownload(includeResources: false) }
+        Divider()
+      }
       VStack(alignment: .leading, spacing: 6) {
         Text("Steam account name")
           .font(.system(size: 12, weight: .medium))
           .foregroundStyle(theme.surface.muted.color)
-        TextField(text: $session.account, prompt: Text(verbatim: "")) { Text("Steam account name") }
-          .labelsHidden()
-          .textFieldStyle(.roundedBorder)
-          .textContentType(.username)
-          .autocorrectionDisabled()
-          .focused(focus, equals: .account)
-          .disabled(working)
-          .accessibilityLabel(Text("Steam account name"))
-          .onSubmit {
-            if !trimmed.isEmpty && !working {
-              controller.downloads.continueDownload(includeResources: false)
-            }
+        RomanTextField(
+          text: $session.account,
+          contentType: .username,
+          accessibilityLabel: L("Steam account name"),
+          focusRequest: focusRequest
+        ) {
+          let account = session.account.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !account.isEmpty && !working {
+            controller.downloads.continueDownload(includeResources: false)
           }
+        }
+        .disabled(working)
       }
       Toggle("Keep me signed in on this Mac", isOn: $session.remembersSession)
         .toggleStyle(.checkbox)
@@ -311,19 +383,13 @@ private struct ChoiceButton<Title: View, Note: View>: View {
           .foregroundStyle(theme.surface.faint.color)
       }
       .padding(10)
-      .background(
-        isHovering && isEnabled ? theme.surface.raisedHover.color : theme.surface.card.color,
-        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-      )
-      .overlay {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-          .strokeBorder(theme.surface.divider.color, lineWidth: 0.5)
-      }
-      .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .panelCardSurface(fill: isHovering && isEnabled ? theme.surface.raisedHover.color : nil)
+      .contentShape(
+        RoundedRectangle(cornerRadius: PanelCardSurface.cornerRadius, style: .continuous))
     }
     .buttonStyle(.plain)
     .disabled(!isEnabled)
-    .opacity(isEnabled ? 1 : 0.5)
+    .panelDisabledOpacity(isEnabled)
     .onHover { isHovering = $0 }
   }
 }
@@ -337,7 +403,7 @@ struct DownloadAuthStage: View {
   @Bindable var session: DownloadsModel.Session
   let job: DownloadRow
   @Binding var response: String
-  var focus: FocusState<DownloadDialogView.Field?>.Binding
+  var focusRequest: Int
 
   var body: some View {
     let model = controller.downloads
@@ -351,8 +417,7 @@ struct DownloadAuthStage: View {
           systemImage: "person.badge.key", title: job.status,
           note: L("Contacting Steam. Password and Steam Guard prompts appear here.")
         ) {
-          ProgressView()
-            .progressViewStyle(.linear)
+          ProgressBar(value: nil)
             .accessibilityLabel(Text("Connecting to Steam"))
         }
       } else if let guide {
@@ -394,9 +459,12 @@ struct DownloadAuthStage: View {
       .lineLimit(1)
       .truncationMode(.middle)
       Spacer(minLength: 8)
-      Button("Change account") { model.changeAccount(forJob: job.id) }
-        .buttonStyle(.panelLink)
-        .font(.system(size: 12))
+      // A QR-signed job has no account of its own to change: that is a Settings log-out.
+      if !job.signsInWithQRCode {
+        Button("Change account") { model.changeAccount(forJob: job.id) }
+          .buttonStyle(.panelLink)
+          .font(.system(size: 12))
+      }
     }
   }
 
@@ -413,25 +481,19 @@ struct DownloadAuthStage: View {
     return VStack(alignment: .leading, spacing: 8) {
       VStack(alignment: .leading, spacing: 6) {
         // Steam's own words ("Steam password", "Steam Guard code"), translated at run time.
-        Text(verbatim: PanelLocale.shared.catalogString(prompt.rawValue))
+        let label = PanelLocale.shared.catalogString(prompt.rawValue)
+        Text(verbatim: label)
           .font(.system(size: 12, weight: .medium))
           .foregroundStyle(theme.surface.muted.color)
-        Group {
-          // Steam's own words ("Steam password", "Steam Guard code"), translated at run time.
-          let label = Text(verbatim: PanelLocale.shared.catalogString(prompt.rawValue))
-          // The label sits above the field; the field itself shows no second copy of it.
-          if secret {
-            SecureField(text: $response, prompt: Text(verbatim: "")) { label }
-          } else {
-            TextField(text: $response, prompt: Text(verbatim: "")) { label }.autocorrectionDisabled()
-          }
-        }
-        .labelsHidden()
-        .textFieldStyle(.roundedBorder)
-        .focused(focus, equals: .response)
+        RomanTextField(
+          text: $response,
+          isSecure: secret,
+          contentType: secret ? .password : .oneTimeCode,
+          accessibilityLabel: label,
+          focusRequest: focusRequest,
+          onSubmit: submit
+        )
         .disabled(working)
-        .accessibilityLabel(Text(verbatim: PanelLocale.shared.catalogString(prompt.rawValue)))
-        .onSubmit(submit)
       }
       DialogActions {
         cancelButton(controller.downloads)
@@ -502,8 +564,7 @@ struct DownloadStartedStage: View {
               .progressViewStyle(.linear)
               .accessibilityLabel(Text("Download progress"))
           } else {
-            ProgressView()
-              .progressViewStyle(.linear)
+            ProgressBar(value: nil)
               .accessibilityLabel(Text("Download in progress"))
           }
         }
@@ -527,15 +588,13 @@ struct DownloadStartedStage: View {
   }
 
   private func title(shared: Bool, subject: String) -> String {
-    if job.isSignInOnly { return L("Signed in to Steam") }
-    return shared
+    shared
       ? L("Signed in. Shared resources are downloading first")
       : L("Signed in. \(subject) is downloading")
   }
 
   private func note(shared: Bool, subject: String) -> String {
-    if job.isSignInOnly { return L("Downloads will use this sign-in.") }
-    return shared
+    shared
       ? L("\(subject) starts automatically once they are installed. You can keep using the app meanwhile.")
       : L("You can keep using the app. Progress shows on the wallpaper and in the downloads list.")
   }

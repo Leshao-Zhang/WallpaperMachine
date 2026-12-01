@@ -49,29 +49,38 @@ menu and the screen-parameters observer, opens the control-panel window, and sta
 long-lived services (lock screen, desktop poster sync, presentation policy, playlist and
 automation schedulers, the web and native-video wallpaper hosts, system media). Its menus
 and their actions are in `AppDelegate+Menus.swift`, the desktop poster sync and the Spaces
-posters and pins in `AppDelegate+DesktopPosters.swift`; the update checks, prompt and window
-belong to the `AppUpdateCoordinator` it owns (`App/Services/GitHub/`).
+posters and pins in `AppDelegate+DesktopPosters.swift`. `SoftwareUpdateController`
+probes the signed update feed; Sparkle owns the download and installation windows.
 
-- **Activation policy.** `.regular` while one of the four ordinary windows (control panel,
-  update window, wallpaper preview, web sign-in) is on screen or minimized to the Dock,
-  `.accessory` otherwise. Opening one raises the policy; every place that lowers it (a window
-  closing, the status-item re-assert at launch, a quit) asks `ActivationPolicyRule`
-  (`App/Services/Lifecycle/`) about `NSApp.windows`. Alerts, open and save panels and wallpaper
-  windows never count, sign-in windows are matched through `WebSignInWindowController`'s own
-  list, and the panel and update window a quit puts away stop counting even when minimized.
-- **Spaces and minimizing.** The four ordinary windows (control panel, update window, wallpaper
-  preview, web sign-in) call `ControlPanelWindow.moveToActiveSpace`, which inserts
-  `.moveToActiveSpace` into their collection behavior, so opening one shows it on the Space the
-  person is on instead of switching back to the Space it was left on. It inserts and removes
-  flags and never assigns them, so full-screen capability and cycle flags survive, and it drops
-  `.canJoinAllSpaces`, which AppKit rejects beside it. Wallpaper, overlay and probe windows keep
-  their all-Spaces behavior. `ControlPanelWindow.bringForward` restores a minimized panel
-  before fronting it; `showControlPanel` (menu bar, Dock click, Command-comma) and
-  `applicationDidBecomeActive` use it.
+- **Activation policy.** `.regular` while one of the five ordinary windows (control panel,
+  update window, wallpaper preview, web sign-in, feature introduction) is on screen or minimized to the Dock,
+  `.accessory` otherwise. `RegularActivationGate` (`App/Services/Lifecycle/`) raises the policy
+  before presenting an ordinary window and waits for promotion to `.regular` to settle
+  before ordering the first window onto the screen, because creating or fronting an ordinary
+  window in the same run-loop turn makes macOS skip it when returning to its Space. Every place
+  that lowers the policy (a window closing while no presentations are pending, the status-item
+  re-assert at launch, a quit) asks `ActivationPolicyRule` (`App/Services/Lifecycle/`) about
+  `NSApp.windows`. Alerts, open and save panels and wallpaper windows never count, sign-in
+  windows are matched through `WebSignInWindowController`'s own list, and the panel and Sparkle
+  windows stop counting during a quit.
+- **Spaces and minimizing.** The four app-managed windows (control panel, wallpaper preview, web
+  sign-in, feature introduction) stay normal Space-managed windows without `.moveToActiveSpace`
+  or `.canJoinAllSpaces`, because keeping `.moveToActiveSpace` on an ordinary window — even
+  transiently — causes macOS to skip that window and activate the window behind it when
+  returning to its Space. When an already-open off-Space window is fronted,
+  `ControlPanelWindow.moveToActiveSpace` strips those flags and moves it onto the active Space
+  with `CGSMoveWindowsToManagedSpace` (`WallpaperSpaceMonitor.currentManagedSpaceID` +
+  `SystemSpaceWindowMover`). Wallpaper, overlay and probe windows keep their all-Spaces
+  behavior. `ControlPanelWindow.bringForward` restores a minimized panel and moves an open
+  off-Space window before fronting it; `showControlPanel` (menu bar, Dock click, Command-comma),
+  `applicationDidBecomeActive`, preview presentation, sign-in presentation and feature
+  introductions use it.
 - **Menus.** A left click on the status item opens the menu bar panel (`StatusPanelPopover`, an
   `NSPopover` built at each opening and torn down at its close, [control
   panel](features/control-panel.md#menu-bar-panel)) unless Settings › General chooses the menu;
   a right click or a Control-click opens the menu either way (`AppDelegate+StatusPanel`). The
+  panel keeps the popover's translucent system material, so its captions use the palette's
+  strongest ink (`SurfacePalette.onGlass`) to stay readable over whatever is behind it. The
   panel's buttons carry the menu's own `StatusMenuModel.Command`s, run through the same
   `AppAutomation` path; `StatusPanelModel` decides what it shows and `StatusItemClick` what a
   click opens (both `App/Services/Automation/`). The status item's menu (`rebuildMenu`) offers Control Panel, playback and
@@ -102,17 +111,23 @@ belong to the `AppUpdateCoordinator` it owns (`App/Services/GitHub/`).
   (`App/Services/Desktop/ScreenLock.swift`). The application menu holds the app menu
   (About, which opens Settings → About; Settings…, Check for Updates…, Services, Hide / Hide
   Others / Show All, Quit), **File → Close** (Command-W sends `performClose` to the key window),
-  **Edit**, **View** (the panel's tabs, Command-1 to Command-3, the one on show ticked; Zoom In,
+  **Edit**, **View** (the panel's tabs, Command-1 to Command-3, the one on show ticked; Show/Hide
+  Filters, Control-Command-S, and Show/Hide Wallpaper Details, Option-Command-I, titled for what
+  the open panel shows and enabled on a page that has the column while the guide is closed; Zoom In,
   Zoom Out and Actual Size for the tile grids, enabled while a panel is open,
   [control panel](features/control-panel.md); and Enter Full Screen), **Wallpaper** (`StatusMenuModel.wallpaperMenuEntries`: the status item's commands
   without its lines that open the panel, rebuilt when the menu opens), **Window** (Minimize, Zoom,
   Bring All to Front and the window list) and **Help** (the website's guides in the app's
   language, then the repository, its releases and its issue list, through `ExternalLink`). What the navigation actions do is owned by
   [playlists](features/playlists.md) and [automation](features/automation.md).
-- **Closing the panel.** `windowWillClose` drops the window's hosting controller, which releases
-  the SwiftUI root and its `PanelController`; reopening builds a fresh view around the existing
-  stores and navigation, which also keeps Installed's filters and the grids' scroll offsets in
-  memory ([control panel](features/control-panel.md#reopening-the-panel)).
+- **Closing the panel.** `windowWillClose` hands the window to `ControlPanelWindow.tearDown`, which
+  takes the bridged toolbar off before dropping the hosting controller: a SwiftUI toolbar item left
+  on a closed window keeps its observers, and with them its environment and the `PanelController`.
+  That releases the SwiftUI root and its `PanelController`; reopening builds a fresh view around the
+  existing stores and navigation, which also keeps Installed's filters and the grids' scroll offsets
+  in memory. `PanelController.stop()` empties the Workshop and pixiv results and the decoded
+  thumbnails, keeping only where each page was, which the next visit reads again ([control
+  panel](features/control-panel.md#reopening-the-panel)).
 - **Shutdown.** `applicationShouldTerminate` returns `.terminateLater` and hands an ordered
   asynchronous teardown to `QuitSupervisor`: lock-screen and desktop-poster restoration first,
   then the services, import, update, SteamCMD, Workshop and pixiv work, and the renderer bridge
@@ -121,8 +136,10 @@ belong to the `AppUpdateCoordinator` it owns (`App/Services/GitHub/`).
   prevent AppKit's nested wait from running the asynchronous cleanup. Quit remains available
   before the renderer starts or when it fails to start.
   Every stage has a deadline. Restoration gets 20 seconds, and a failure or a stall
-  cancels the quit: the panel comes back, an alert says why, a pending update install is
-  called off and the menu shows the error. The other stages share 10 seconds; one that
+  cancels a user's quit: the panel comes back, an alert says why and the menu shows the
+  error. An update's quit (`QuitMode.handover`) has the same limits but never cancels, so a
+  wallpaper restoration cannot strand a pending install; the new version retains the
+  records for [recovery](features/desktop-picture.md#updates). The other stages share 10 seconds; one that
   outlives its time is named, left behind and the rest still run, and the bridge keeps at
   least 2 seconds whatever is left. Once the app has replied it arms an exit fuse (5 seconds,
   1 second if a stage was left behind) that ends the process if a slow exit has hung. A quit
@@ -175,16 +192,17 @@ It has no web view, and renderer content is never drawn into it. Coding rules fo
 | Piece | Responsibility |
 |---|---|
 | `ControlPanelView.swift` | The root `AppDelegate` builds (six store arguments; `defaults`, `appLanguage` and `searchTranslation` are test seams). Creates the window's `PanelController` in `@State`, starts it on appear and stops it on disappear, reports its window to `PanelPresentation`, and sets the image pipeline in the environment. Also declares `ControlPanelNavigation` (selection, target display, Settings section and reveal token, the last `PanelViewState`), shared with native menu commands, the status item and links |
-| `ControlPanelWindow.swift` | Builds the window, owns its 760×560 size floor, `moveToActiveSpace` and `bringForward` |
+| `ControlPanelWindow.swift` | Builds the window, owns its 760×560 size floor, `moveToActiveSpace` (strips conflicting flags and moves already-open off-Space windows via `CGSMoveWindowsToManagedSpace`), `bringForward` and `tearDown` (the toolbar off before the content when it closes) |
 | `BridgeUnavailableView.swift` | What the window shows instead of the panel when the bridge or the library could not start, with **Use This Mac Instead…** when the library's drive is missing |
 | `PanelViewState.swift` | Installed's filters and the grids' scroll offsets as a `Codable` value, kept in memory on `ControlPanelNavigation` for the next window; `normalized()` applies the limits |
 | `Model/` | `PanelController` and its `PanelController+<Group>.swift` extensions (typed actions and derived state), `PanelPresentation`, `PanelStoreRevisions`, `PanelErrorState`, `PanelActionCoordinator`, `PanelDialogs`, `ExternalLink`, `TransferFormat`, `DisplayOptionsLoader`, `DragStepPump`, and the typed values several areas read (`LibraryRow`, `UpdatePresentation`, `TileDownloadState`, ...) |
 | `Shell/` | `PanelRootView` (theme, language, the page over the Now Playing bar, the guide overlay, and `TranslationTaskHost`, the `.translationTask` that lends translation sessions), `PanelTabs`, `PanelDetail` (page router, banners, the full-width host of the page, its Filters sidebar and its `InspectorColumn`, title, toolbar), `FilterSidebar`, the Now Playing bar, and `ShellModel` (navigation, inspector state, popovers, Escape, Command-F) |
 | `Library/`, `Inspector/`, `Discover/`, `Downloads/`, `Pixiv/`, `Settings/`, `Welcome/` | One area each: its views and its `@Observable` view model, which hangs off the controller as a lazy property (`library`, `inspector`, `workshopBrowser`, `downloads`, `pixivBrowser`, `settings`, `displaysSettings`, `welcome`, `supportPrompt`, and `shell`). The typed values only one area shows live beside its views (`PixivTile`, `WorkshopTile`, `DownloadQueue`, `InspectorOptions`, `AutomationState`, ...); `Model/` keeps those several areas share |
 | `MenuBar/` | The menu bar panel, outside the window: `StatusPanelPopover` (the `NSPopover` a click on the status item opens, built at each opening and dropped at its close), `StatusPanelController` (its `@Observable` state and typed actions over a `StatusPanelSource`, which `AppDelegate+StatusPanel` answers) and `StatusPanelView`; what it shows is `StatusPanelModel`'s (`App/Services/Automation/`) |
-| `Components/`, `Theme/`, `Localization/`, `Images/` | Shared views (`TileGrid`, `WallpaperTile`, `ProgressRing`, `Equalizer`, `FilterPanel`, `InspectorCard`, `PanelEmptyState`, `SymbolTile`, the button styles), the palettes, `PanelLocale` and `L()`, the image pipeline |
+| `Components/`, `Theme/`, `Localization/`, `Images/` | Shared views (`TileGrid`, `WallpaperTile`, `ProgressRing`, `Equalizer`, `FilterPanel`, `PanelCard`, `PanelEmptyState`, `SymbolTile`, the button styles), the palettes and the type scale (`PanelFont`), `PanelLocale` and `L()`, the image pipeline |
 | `WebSignInWindow.swift` | Separate sign-in window for pixiv and Steam: a private website data store, of which the app reads only the session cookie; a page that fails to load is covered by its reason and Retry |
-| `WallpaperPreviewWindow.swift`, `UpdateWindow.swift` | AppKit preview window; the update window (SwiftUI in its own `NSWindow`) with the notes of every version since the running one |
+| `WallpaperPreviewWindow.swift` | AppKit wallpaper preview window |
+| `FeatureIntroWindow.swift` | The window that introduces a feature once after an update into it (SwiftUI in its own `NSWindow`); see [features/updates.md](features/updates.md#feature-introductions) |
 
 - **Window hosting.** `AppDelegate.showControlPanel` wraps `ControlPanelView` (or
   `BridgeUnavailableView` when the bridge failed to start) in an `NSHostingController` with
@@ -193,7 +211,7 @@ It has no web view, and renderer content is never drawn into it. Coding rules fo
   `.toolbar`, `.navigationTitle` and `.navigationSubtitle` become the window's toolbar, title
   and subtitle. `ControlPanelWindow.make` sets the style mask (with `.fullSizeContentView`: the
   page scrolls under the title bar's tabs), `isReleasedWhenClosed =
-  false`, a 1240×800 first size and the active-Space behavior; it adds no toolbar or backdrop of
+  false`, and a 1240×800 first size while leaving normal Space management intact; it adds no toolbar or backdrop of
   its own. The hosting controller resets `contentMinSize` once it attaches, so
   `windowWillResize` clamps every resize with `ControlPanelWindow.clampedFrameSize`. The app has
   no SwiftUI `Scene`.
@@ -268,7 +286,8 @@ It has no web view, and renderer content is never drawn into it. Coding rules fo
   ([localization.md](localization.md#the-panels-live-language)). The same modifier derives
   `PanelTheme` from `AppThemeStore` and the resolved light or dark appearance: `AccentPalette`
   (the accent, fitted for contrast, also set as the tint) and `SurfacePalette` (the tone's
-  backgrounds). `AppDelegate` alone sets `NSApp.appearance`; the panel only reads the result
+  backgrounds). The type scale, `PanelFont`, is the same in every look, so it is static rather
+  than part of `PanelTheme`. `AppDelegate` alone sets `NSApp.appearance`; the panel only reads the result
   ([features/appearance.md](features/appearance.md)).
 - **Reaching the desktop.** Opening an address, revealing files in Finder, opening System
   Settings → Login Items, hiding the app and changing Finder's desktop icons (which restarts
@@ -309,24 +328,24 @@ Services are grouped by domain under `App/Services/`; each domain has a matching
 |---|---|---|
 | `Appearance/` | `AppThemePreferences`, `AppThemeStore` | Mode/accent/tone/icon preferences shared by AppKit and the panel |
 | `Automation/` | `AutomationCommand`, `AppAutomation`, `HotKeyPreferences`, `GlobalHotKeys`, `WallpaperFocusFilter`, `WallpaperAutomationStore/Planner/Scheduler/Controller`, `WallpaperSolarTimes`, App Intents in `WallpaperIntents.swift` and `WallpaperConfigurationIntents.swift` | Explicit commands through `AppDelegate.performAutomation`; per-display weekday/solar/appearance rules and temporary Focus choices through the shared command queue; see [features/automation.md](features/automation.md) |
-| `Desktop/` | `DesktopSpaceWallpaperAPI`, `DesktopWallpaperLedger`, `DesktopWallpaperStoreRestoration`, `DesktopWallpaperSync`, `DesktopSpacePosterCache`, `DesktopSettledPosterStore`, `WallpaperSpaceMonitor`, `WallpaperSpacePinning`, `WallpaperSpaceParking`, `WallpaperPresentationPolicy`, `WallpaperCoverageProbes`, `WallpaperWindowAuditor`, `DesktopWindowObservation`, `FinderDesktopIcons`, `NotchMaskController`, `SystemWakeRevalidator`, `PlaybackPreferences`, `AppRuleMonitor`, `OtherAudioMonitor`, `ActiveDisplayTracker`, `SystemConditionMonitor`, `UserInactivityMonitor`, `SystemBatteryLevel`, `PowerSourceMonitor`, `PowerSourceResampler`, `DisplayConfiguration`, `DisplayGeometry`, `WallpaperDisplayTransfer` | Per-Space desktop picture control, original-wallpaper journal, still-poster sync, saved posters, windows kept on their desktops and wallpapers kept paused for a wallpaper per desktop, playback rules, per-display renderer suspension, display refresh, the screen and shape of a renderer display id, Finder's desktop icons, the notch strip, and multi-display copy/swap |
+| `Desktop/` | `DesktopSpaceWallpaperAPI`, `DesktopWallpaperLedger`, `PosterName`, `PosterRetention`, `OriginalFallbacks`, `DesktopWallpaperStoreRestoration`, `DesktopWallpaperSync`, `DesktopSpacePosterCache`, `DesktopSettledPosterStore`, `WallpaperSpaceMonitor`, `WallpaperSpacePinning`, `WallpaperSpaceParking`, `WallpaperPresentationPolicy`, `WallpaperCoverageProbes`, `WallpaperWindowAuditor`, `DesktopWindowObservation`, `FinderDesktopIcons`, `NotchMaskController`, `DesktopWidgetController`, `DesktopWidgetStore`, `SystemWakeRevalidator`, `PlaybackPreferences`, `AppRuleMonitor`, `OtherAudioMonitor`, `ActiveDisplayTracker`, `SystemConditionMonitor`, `UserInactivityMonitor`, `SystemBatteryLevel`, `PowerSourceMonitor`, `PowerSourceResampler`, `DisplayConfiguration`, `DisplayGeometry`, `WallpaperDisplayTransfer` | Per-Space desktop picture control, original-wallpaper journal with its poster names, pruning and the pictures desktops go back to, still-poster sync, saved posters, windows kept on their desktops and wallpapers kept paused for a wallpaper per desktop, playback rules, per-display renderer suspension, display refresh, the screen and shape of a renderer display id, Finder's desktop icons, the notch strip, the desktop widgets, and multi-display copy/swap |
 | `Diagnostics/` | `RuntimeDiagnosticsSession`, `DiagnosticsBundle`, `SessionLedger`, `EnergyUsageMonitor`, `WallpaperEnergyRecorder`, `MemoryPressureMonitor`, `ProcessFootprint` | Runtime counters, the diagnostics report, how the previous session ended, energy readout, per-wallpaper ratings and memory-pressure logging; see [features/diagnostics.md](features/diagnostics.md) |
-| `GitHub/` | `GitHubReleaseClient`, `AppUpdateStore`, `AppUpdateInstaller`, `AppUpdatePolicy`, `AppUpdatePersistence`, `AppUpdateNotice`, `AppReleaseHistory` | GitHub Releases discovery, complete verified download persistence and in-place install; three update modes and unattended-install checks; passive menu/panel notices and localized release history |
-| `Library/` | `ClientPaths`, `StorageVolumeMonitor`, `WallpaperImportService`, `LibraryImportStore`, `LibraryCoverStamps`, `LibrarySearchText`, `WallpaperDeletionService`, `StillImageWallpaper`, `WallpaperBackupService`, `WallpaperCollectionStore`, `WallpaperPresetStore`, `WallpaperHistoryStore` | App-support layout and the drive of a library moved to another disk ([library location](features/library-location.md#a-drive-that-is-not-connected)), non-destructive import (run for the app, not the panel window, so Finder and Dock drops import too), still pictures packaged as `web` wallpapers, guarded deletion, the folding Installed's search compares text in, collections, presets, history, backup and restore |
-| `Lifecycle/` | `QuitReason`, `QuitSupervisor`, `QuitTimings`, `TerminationSignalRelay`, `ProcessSignals`, `InstanceLock`, `SingleInstance` | Why the app is quitting, the deadline each quit stage gets, SIGTERM and SIGHUP as a quit, broken pipes as write errors, and the one-copy-per-library lock taken before anything else starts with what a second launch does about the copy that owns it; see [features/crash-recovery.md](features/crash-recovery.md) |
+| `GitHub/` | `SoftwareUpdateController`, `SoftwareUpdateStatus`, `AppUpdateNotice`, `AppReleaseHistory` | Sparkle discovery through the first-party website with GitHub fallback, versioned reminders and bundled localized release notes |
+| `Library/` | `ClientPaths`, `StorageVolumeMonitor`, `WallpaperImportService`, `LibraryImportStore`, `LibraryCoverStamps`, `LibrarySearchText`, `WallpaperDeletionService`, `StillImageWallpaper`, `WallpaperBackupService`, `WallpaperCollectionStore`, `WallpaperPresetStore`, `WallpaperHistoryStore`, `WallpaperUsageStore` | App-support layout and the drive of a library moved to another disk ([library location](features/library-location.md#a-drive-that-is-not-connected)), non-destructive import (run for the app, not the panel window, so Finder and Dock drops import too), still pictures packaged as `web` wallpapers, guarded deletion, the folding Installed's search compares text in, collections, presets, history, per-wallpaper usage stats, backup and restore |
+| `Lifecycle/` | `QuitReason`, `QuitSupervisor`, `QuitTimings`, `TerminationSignalRelay`, `ProcessSignals`, `InstanceLock`, `SingleInstance`, `ActivationPolicyRule`, `FeatureIntroduction` | Why the app is quitting, the deadline each quit stage gets, SIGTERM and SIGHUP as a quit, broken pipes as write errors, and the one-copy-per-library lock taken before anything else starts with what a second launch does about the copy that owns it, whether the app keeps its Dock icon, and which feature an update introduces once; see [features/crash-recovery.md](features/crash-recovery.md) |
 | `Localization/` | `AppLanguage`, `AppLanguageStore`, `OnDeviceTranslating`, `SystemTranslation`, `TranslationSessionHost` | Shipped-language registry and the language preference; see [localization.md](localization.md). On-device translation through the system's Translation framework, whose sessions before macOS 26 come only from the panel's `.translationTask` (`TranslationTaskHost`); used for Workshop searches ([features/workshop-downloads.md](features/workshop-downloads.md#searching-in-another-language)) |
-| `LockScreen/` | `LockScreenWallpaperSelection`, `LockScreenWallpaperService`, `LockScreenExtensionRegistration` | System lock-screen selection overrides and configuration publishing |
-| `NativeVideo/` | `NativeVideoPlayer`, `NativeVideoWallpaperHost`, `NativeVideoWallpaperWindow`, `VideoFormatSupport`, `HevcSampleEntryRetag`, `DerivedVideoCache` | The only player of plain video on the desktop: `NativeVideoPlayer` (AVFoundation) and `WebMVideoWallpaperWindow` (the WebM player's window, for the WebM and Matroska files AVFoundation never opens), the host, the format check that names a format neither can play (Apply always refuses it, and a file already assigned keeps the previous picture while the panel shows the message; a failed video is reported as a failed display, never handed to the scene engine), and `HevcSampleEntryRetag` and `DerivedVideoCache`, which play an MP4 or MOV whose HEVC is tagged `hev1` from a copy retagged `hvc1`, held while a surface, the preview, a poster or the black-bar check reads it, and made in the background when it has to be a full copy (see [features/performance.md](features/performance.md#hevc-tagged-hev1)). `WebMPlayer` (an `AVSampleBufferDisplayLayer` fed by the project's own Matroska reader through the `WallpaperMedia` module, sound on an `AVSampleBufferRenderSynchronizer`, gapless loop by timestamp offset; the main actor never waits for its feed queue), `WebMOpening`, `NativeVideoAdmission` (it judges the file alone, since a clip plays at its own frame rate) and `NativeVideoLayout` live in `Shared/` because the lock-screen extension applies the same rules: it plays a plain video through `LockScreenVideoPlayer` (an AVFoundation layer) or `LockScreenWebMPlayer`, holding the clip with the failure when neither can (the scene engine is never given a video), and it follows the Scene renderer setting for scenes (see [features/lock-screen.md](features/lock-screen.md#scene-renderer)) |
+| `LockScreen/` | `LockScreenWallpaperSelection`, `LockScreenWallpaperService`, `LockScreenAssetPublisher`, `LockScreenRevisionStore`, `LockScreenExtensionRegistration` | System lock-screen selection overrides and configuration publishing. `LockScreenAssetPublisher` stages what each committed wallpaper's kind of project reads (`LockScreenProject`), with the managed files its properties name (`LockScreenUserAssets`), as immutable revisions in the exchange (`LockScreenRevisionStore`), off the main actor. The service reads the extension's acknowledgements through `LockScreenReadinessReader`, answers the exit of a renderer process that served the committed lock screen through `LockScreenRendererWatch` (publishing again, within limits per window), and lets a transient failure keep the committed selection under `LockScreenTransientRetry`'s back-off, for the target it failed for (`LockScreenPublishTarget`). It keeps each mode's switch and sources in the defaults through `LockScreenModePreferences`, words each mode's status line from the case `LockScreenModeStatus` picks, and rotates the Saved Playlists bound to a mode after an unlock or the end of the screen saver through `LockScreenPlaylistRotation`, which waits out the settle delay and picks the slots a rotation advances |
+| `NativeVideo/` | `NativeVideoPlayer`, `NativeVideoWallpaperHost`, `NativeVideoSpanPlan`, `NativeVideoWallpaperWindow`, `VideoFormatSupport`, `HevcSampleEntryRetag`, `DerivedVideoCache` | The only player of plain video on the desktop: `NativeVideoPlayer` (AVFoundation) and `WebMVideoWallpaperWindow` (the WebM player's window, for the WebM and Matroska files AVFoundation never opens), the host with `NativeVideoSpanPlan`, which decides the display that leads each group of a span (the one the group is heard from, else one already playing the clip alone, else the lowest) and opens leaders before their followers, the format check that names a format neither can play (Apply always refuses it, and a file already assigned keeps the previous picture while the panel shows the message; a failed video is reported as a failed display, never handed to the scene engine), and `HevcSampleEntryRetag` and `DerivedVideoCache`, which play an MP4 or MOV whose HEVC is tagged `hev1` from a copy retagged `hvc1`, held while a surface, the preview, a poster or the black-bar check reads it, and made in the background when it has to be a full copy (see [features/performance.md](features/performance.md#hevc-tagged-hev1)). `WebMPlayer` (an `AVSampleBufferDisplayLayer` fed by the project's own Matroska reader through the `WallpaperMedia` module, sound on an `AVSampleBufferRenderSynchronizer`, gapless loop by timestamp offset; the main actor never waits for its feed queue), `WebMOpening`, `NativeVideoAdmission` (it judges the file alone, since a clip plays at its own frame rate) and `NativeVideoLayout` live in `Shared/` because the lock-screen extension applies the same rules: it plays a plain video through `LockScreenVideoPlayer` (an AVFoundation layer) or `LockScreenWebMPlayer`, holding the clip with the failure when neither can (the scene engine is never given a video), and it follows the Scene renderer setting for scenes (see [features/lock-screen.md](features/lock-screen.md#scene-renderer)) |
 | `Pixiv/` | `PixivService`, `PixivTransport`, `PixivStore`, `PixivSessionStore`, `PixivDownloadQueue`, `PixivWallpaperPackager` | pixiv browsing, the signed-in session (keychain), downloads and packaging as still `web` wallpapers; see [features/pixiv.md](features/pixiv.md) |
-| `Playlist/` | `WallpaperPlaylist`, `PlaylistPlanner`, `PlaylistStore`, `PlaylistScheduler` | Per-display rotation and day/night wallpapers, switched through the display's command slot; see [features/playlists.md](features/playlists.md) |
+| `Playlist/` | `WallpaperPlaylist`, `PlaylistPlanner`, `PlaylistStore`, `PlaylistScheduler`, `PlaylistRotationStep`, `PlaylistChangeReason` | Per-display rotation and day/night wallpapers, switched through the display's command slot; `PlaylistRotationStep` is what one evaluation of the scheduler does for a timed rotation, and `PlaylistChangeReason` why a change is made, which decides whether it is still made when its turn comes; see [features/playlists.md](features/playlists.md) |
 | `Preview/` | `WallpaperPreviewSession`, `WallpaperPreviewRequest`, `SceneWallpaperPreviewSurface`, `WebWallpaperPreviewSurface` | Isolated live-preview inputs, lifecycle and surfaces |
-| `Steam/` | `SteamCMDRuntime`, `SteamCMDSetupStore` | SteamCMD discovery, download, validation, security approval |
-| `Support/` | `SupportPromptStore` | The one-time prompts: support after a downloaded wallpaper is applied, a later star request, the performance data question, the battery question, the subscriptions offer and the Discord invitation; see [features/first-run.md](features/first-run.md) |
+| `Steam/` | `SteamCMDRuntime`, `SteamCMDSetupStore`, `SteamCMDOutputReading`, `SteamQRSignIn`, `SteamNativeSession`, `SteamCMConnection`, `SteamContentClient` | SteamCMD discovery, download, validation, security approval, and what each line of its output says; and the app's own Steam client: the QR-code sign-in and its keychain token, one shared logon to a connection manager, and depot manifests and chunks from Steam's content servers, decrypted, unpacked by the bridge and verified; see [features/workshop-downloads.md](features/workshop-downloads.md#signing-in-with-a-qr-code) |
+| `Support/` | `SupportPromptStore` | The one-time prompts: support a day after a downloaded wallpaper is applied, a later star request, the performance data question, the battery question, the subscriptions offer and the Discord invitation; see [features/first-run.md](features/first-run.md) |
 | `SystemMedia/` | `DesktopMediaSession`, `SystemMediaProvider`, `SceneMediaSink` | One system now-playing session (MediaRemote adapter with AppleScript fallback) feeding web and scene wallpapers; see [features/media-integration.md](features/media-integration.md) |
 | `Telemetry/` | `TelemetryService`, `TelemetryReport`, `TelemetrySampler`, `TelemetrySpool`, `TelemetryClient`, `TelemetryPreferences`, `TelemetryActiveCount` | Send performance data, only while it is on: activation times, energy ratings, how runs ended and 60 s frame windows as numbers and fixed words, sent once a day to the website; and the daily active count every copy sends with no install id; see [features/telemetry.md](features/telemetry.md) |
 | `UserAssets/` | `UserAssetStore`, `ManagedUserAssetStore`, `UserAssetWorker` | Importing, watching and picking for file/directory wallpaper properties |
-| `WebWallpaper/` | `WebWallpaperHost`, `WebWallpaperWindow`, `WebWallpaperPage` | Desktop-level `WKWebView` windows for `type: "web"` projects, driven by the bridge's `webWallpapers()`; see [features/web-wallpapers.md](features/web-wallpapers.md) |
-| `Workshop/` | `WorkshopService`, `WorkshopSource`, `WorkshopStore`, `WorkshopDownloader`, `WorkshopDownloadManager`, `WorkshopThumbnailCache`, `LibraryPreviewFetcher`, `WorkshopUpdateStore`, `WorkshopSearchTranslator`, `WorkshopSearchLanguage` | Workshop query model and browse state, searches typed in another language sent in English (the language read on the device), SteamCMD-driven downloads and their queue, previews for Discover tiles and still covers for Installed tiles, updates of installed items; see [features/workshop-downloads.md](features/workshop-downloads.md) |
+| `WebWallpaper/` | `WebWallpaperHost`, `WebWallpaperWindow`, `WebWallpaperPage`, `WebWallpaperPageDemand` | Desktop-level `WKWebView` windows for `type: "web"` projects, driven by the bridge's `webWallpapers()`, and what a page asks its host for (`WebWallpaperPageDemand`: captured audio, media state or silence); see [features/web-wallpapers.md](features/web-wallpapers.md) |
+| `Workshop/` | `WorkshopService`, `WorkshopSource`, `WorkshopStore`, `WorkshopDownloadStage`, `WorkshopDownloader`, `NativeWorkshopDownloader`, `WorkshopDownloadManager`, `WorkshopThumbnailCache`, `LibraryPreviewFetcher`, `WorkshopUpdateStore`, `WorkshopSearchTranslator`, `WorkshopSearchLanguage` | Workshop query model and browse state, searches typed in another language sent in English (the language read on the device), downloads through SteamCMD or, with a QR sign-in, the app's own Steam client, and their queue, previews for Discover tiles and still covers for Installed tiles, updates of installed items, and which prerequisite a download request still waits for (`WorkshopDownloadStage`: SteamCMD's setup, an account name or consent to the shared assets); see [features/workshop-downloads.md](features/workshop-downloads.md) |
 
 `ClientPaths` fixes the on-disk contract: everything lives under
 `~/Library/Application Support/WallpaperMachine` (overridable with `WALLPAPER_MACHINE_HOME`),
@@ -337,6 +356,16 @@ moved them to ([library location](features/library-location.md)). It exports
 Rust side resolves the same paths.
 
 ### Desktop wallpaper windows and private-API handling
+
+`SystemWallpaperStore` owns writes to macOS's wallpaper store and WallpaperAgent
+restarts for both native selection and desktop posters. Its FIFO transaction queue
+holds across suspension; main-actor isolation alone does not serialize these
+multi-step operations. The feature-specific journals remain with their existing
+owners and are acknowledged only after reload confirmation. The coordinator waits
+for verified process turnover, checks its changed selections, and reconciles stale
+saves without replacing foreign choices. Pending restarts survive cancellation as
+a barrier to subsequent picture writes. See [native restoration](features/lock-screen.md#turning-it-off)
+and [desktop restoration](features/desktop-picture.md#quitting).
 
 Three owners create live desktop windows. Scene wallpapers are drawn by the Rust core: `Renderer/Core/src/window.rs` defines the
 `NSWindow` subclass `MWEWallpaperDesktopWindow` (a stable Objective-C name, deliberately
@@ -437,14 +466,16 @@ per-Space getter and setter through optional private CoreGraphics and HIServices
   reads the source `PowerSourceMonitor` last reported and is refreshed from the app delegate's
   power-source change, and which stops counting an app left in front without a window on screen
   once the occlusion of the coverage probes, kept for it, or the wallpaper windows changes) and `OtherAudioMonitor` feed those conditions, and wallpaper audio is
-  suppressed separately (`setAudioSuppressed`) for a mute rule, other-app audio set to mute or the
+  suppressed separately (`setAudioSuppressed`) for a mute rule, other-app audio or a covered
+  desktop set to mute, or the
   user's own mute of every wallpaper (`PlaybackPreferences.wallpapersMuted`). The bridge ORs that one
   flag with each wallpaper's saved mute, so the user's mute never rewrites a saved sound setting.
-  Other-app audio set to Reduce volume travels beside it on a channel of its own
+  Other-app audio or a covered desktop set to Reduce volume travels beside it on a channel of its own
   (`setAudioGain`): a gain from 0 to 1 the bridge multiplies each wallpaper's saved volume by, live
-  for an open scene and in the descriptors of web pages and native video. It is never saved, is
+  for an open scene and in the descriptors of web pages and native video. Both reasons use the one
+  level (`PlaybackPreferences.otherAudioVolume`), so they never compound. It is never saved, is
   compared as a number so a new level is delivered while the rule already holds, and goes back to 1
-  when the other sound ends and at teardown ([playback](features/performance.md#playback)).
+  when neither condition requests reduction and at teardown ([playback](features/performance.md#playback)).
   A scene renderer receives its pause, volume and mute inside its configuration
   (`owe_scene_wallpaper_apply_config`), not as settings sent after it: the scene can load the
   moment it is configured, and its sounds play once mounted, so a later mute would let the start of
@@ -467,7 +498,20 @@ per-Space getter and setter through optional private CoreGraphics and HIServices
   `PlaybackPreferences.desktopCoveredAction` at its default, pause, a display whose working
   area other windows cover counts as hidden too: `WallpaperCoverageProbes` keeps one alpha-0,
   mouse-transparent window per display just above the wallpaper level, over `visibleFrame`
-  inset by 32 pt, and the policy reads its occlusion. With
+  inset by 32 pt, and the policy reads its occlusion. Set to mute or reduce volume, the probes
+  stay but hide nothing: since the audio flag and the gain reach every display at once, the policy
+  sets `isDesktopCoveredForSound` only once the working area of every display whose wallpaper is
+  in view is covered, after the same settle, clears it the moment one is uncovered, and leaves it
+  as it was while no wallpaper is in view at all; under Pause, which hides the covered displays,
+  a flag already set keeps the wallpapers muted until one shows uncovered. If every wallpaper
+  in view is covered and one is resuming from a per-display suspension, the sound decision is
+  adopted before any per-display resume, including a retained pause or failed delivery after a
+  display reconnects, without a second settle; a refused audio delivery leaves
+  the resumes pending. This prevents a full-volume burst when changing Pause to Mute or Reduce
+  volume. The policy delivers a
+  mute before a new gain and lifts it only once no gain louder than the decision can remain (a
+  lower gain the bridge refused is sent again first), so no switch plays a moment above it. A
+  per-display mute would need the bridge to carry one. With
   `PlaybackPreferences.playsOnlyOnActiveDisplay` on, every display but the one under the pointer
   counts as hidden too, once the pointer has been away for 3 s: `ActiveDisplayTracker` follows
   the pointer with event monitors that exist only while the option is on and two displays are
@@ -521,7 +565,12 @@ per-Space getter and setter through optional private CoreGraphics and HIServices
   picked up on the next refresh, which the display reconfiguration watcher schedules when it
   settles: one that already runs a scene keeps its previous descriptor, so the scene is not
   closed and reloaded, and a new one gets no window yet. If the primary display reports no
-  pixels, the whole refresh waits. When another display becomes the main one, the renderer
+  pixels, the whole refresh waits. An empty active-display report (including while every
+  screen sleeps) also leaves every scene, assignment and handle intact without a bridge
+  error; the next usable report resumes reconciliation. Core derives the main display and
+  the complete list from the same platform report, so a transition cannot mix two reads.
+  Actual failures to read the CoreGraphics list still reach the caller, and repeated empty
+  reports are logged only once until a usable report arrives. When another display becomes the main one, the renderer
   keeps every scene the bridge reconciled on the display it was opened for (its window only
   moves), so the refresh itself opens or reloads nothing before the bridge's reconcile.
 - **Switch hold.** `WallpaperSwitchHold` keeps the previous picture on a display while a
@@ -566,6 +615,13 @@ per-Space getter and setter through optional private CoreGraphics and HIServices
   level and outside the working area they watch. It is not a wallpaper window class, so the
   policy, the auditor and the posters ignore it, and it exists only while the switch is on
   ([desktop icons and the notch](features/desktop-picture.md#desktop-icons-and-the-notch)).
+- **Desktop widgets.** `DesktopWidgetController` keeps one transparent `MWEDesktopWidgetWindow`
+  per shown widget and display, at the coverage probes' level, sized to its text or clock face
+  and never more than 60 % of its display's height, so it never makes a display count as
+  covered. It is not a wallpaper window class either. Without widgets it keeps no window and
+  no timer, it schedules a redraw only while one of its windows can be seen, and it listens to
+  the battery only while a battery widget is placed
+  ([desktop widgets](features/desktop-widgets.md)).
 - **Wake check.** `SystemWakeRevalidator` asks the bridge, once per wake, whether every scene
   that should be drawing still is (`WallpaperBridge.revalidate_scene_presentation`). The bridge
   reads each continuous, unpaused scene's always-on `frames_completed`, waits three seconds on
@@ -650,7 +706,9 @@ three members:
 
 Within the bridge, `engine/activation.rs` owns the scene/web/native-video/export
 consumers; `engine/activation_remaining.rs` supplies selection and scene construction,
-and `engine/render_settings.rs` resolves render overrides. Display traits and records
+and `engine/render_settings.rs` resolves render overrides. `engine/live_overlay.rs` puts the
+frame-rate ceiling, transient mute and gain on top of a saved rate, mute and volume, the one
+form a live change pushes and the next reconcile compares against. Display traits and records
 remain in `display/{label,rows}.rs`; their private `replacement` children provide the
 independently authored bodies. `display/rows.rs` retains reconnect alias reconciliation
 and connected-display inheritance. Public exports and host routing are unchanged;
@@ -681,6 +739,17 @@ display-save failure and no-reconcile Apply retain their separate publication ru
 targets, through the facade's existing serialized turn, audio exclusion and prune
 ordering. `engine/audio_requests.rs` owns serialized capture requests; permission,
 live-demand sampling, retry/watch policy and capture-owner lifetime remain distinct.
+`engine/scene_control.rs` holds `SceneControl`, one live change to one open scene such
+as a volume, a position or a pointer edge. `EngineFacade::control_scene` applies it and
+the trait's seventeen named setters (`set_audio_volume` and the rest) are written once
+in terms of it, so an engine implements either `control_scene` or every named setter.
+The renderer's five process-wide switches follow the same rule: `wallpaper_core`'s
+`RendererSwitch` names them, `EngineFacade::set_renderer_switch` pushes one, and the
+five named switch setters are written in terms of it. `config/renderer_switch.rs`
+gives each switch its saved `AppConfig` field and its startup-log label, so one
+`SetRendererSwitch` message saves and pushes any switch, each uniffi setter sends it
+with its own switch, and `Bootstrap` pushes every switch, in `RendererSwitch::ALL`
+order, before the scene resolution.
 `actor/state_values.rs` prepares draft/configuration values without owning engine
 completion or persistence. `actor/projection_values.rs` filters and annotates the
 library in one pass and measures filesystem sizes; the bounded shader-cache size
@@ -838,8 +907,8 @@ only on macOS 26 and later (`LockScreenConfiguration.isSupportedBySystem`).
 |---|---|
 | `WallpaperExtension.swift` | `@main AppExtension`; XPC handler for the whole system protocol (21 requests on macOS 27.0): `acquire`/`update`/`invalidate`/`snapshot`/`provideSettingsViewModels`/`isChoiceDownloaded`/`selectedChoicesDidChange`/`handleNotification` do the work, the rest reply "nothing to do"; connection acceptance |
 | `WallpaperRuntime.swift` | Loads and checks the private hosting ABI, verifies the caller's code signature via its audit token, resolves `CAContext`, compares the exported XPC protocol with the system's (`verifyXPCProtocol`), reads the published configuration and asset paths, logging |
-| `WallpaperController.swift` | Singleton surface registry; screen and system sleep/wake, `com.apple.screenIsLocked`/`Unlocked` and the wallpaper service's `hostDidWake` notice each start a bounded re-check burst of every surface (display power and lock state are read from the system, never remembered); reloads on the Darwin notification `app.wallpapermachine.lock-screen.changed` |
-| `WallpaperSurface.swift` | One `WallpaperID` to one `CAContext` with a scene/video `CAMetalLayer`, an AVFoundation `AVPlayerLayer` or the WebM player (`LockScreenWebMPlayer`) for a plain video (held with its reason when `LockScreenVideoPlanner` finds no player for it), otherwise the scene engine or live WebKit layer tree; bounded geometry, readiness and snapshots |
+| `WallpaperController.swift` | Singleton surface registry; screen and system sleep/wake, `com.apple.screenIsLocked`/`Unlocked` and the wallpaper service's `hostDidWake` notice each start a bounded re-check burst of every surface (display power and lock state are read from the system, never remembered); reloads configuration on `app.wallpapermachine.lock-screen.changed`, reloads forwarded media on `app.wallpapermachine.lock-screen.media.changed`, publishes aggregate `live-demand.json`, and runs demand-gated 1 Hz timeline interpolation, 30 Hz shared-memory audio spectrum forwarding, and adaptive hover cursor tracking (`LockScreenPointerTracker`) for active lock-screen surfaces |
+| `WallpaperSurface.swift` | One `WallpaperID` to one `CAContext` with a scene/video `CAMetalLayer`, an AVFoundation `AVPlayerLayer` or the WebM player (`LockScreenWebMPlayer`) for a plain video (held with its reason when `LockScreenVideoPlanner` finds no player for it), otherwise the scene engine or live WebKit layer tree; bounded geometry, readiness, snapshots, live media/audio capability sync, and lock-screen hover cursor delivery |
 | `WallpaperSettingsProvider.swift` | Encodes the private wallpaper settings view-model payload |
 | `WallpaperExtensionBridge.h` | Objective-C bridging header declaring the private `CAContext`, `NSXPCConnection.auditToken` and the XPC protocol, selector for selector as the system declares it; also includes `SceneWallpaperBindings.h` |
 
@@ -858,9 +927,21 @@ contracts they must agree on:
   mark a video and name its clip, and `sceneStoragePath`/`sceneStorageScreenKey`, a read-only
   publish-time copy of a scene's script `localStorage`, and `engineOptions`, `sceneQuality`,
   `lutFile` (a video's published image filter) and `borderColor` (a video's `schemecolor`
-  border), the saved Wallpaper Engine options; a `sceneRenderer` key an older app wrote is read past), so the version stays and an extension
-  copy that predates it ignores the key; `LockScreenScene.sharesRenderer(with:)` names which
+  border), the saved Wallpaper Engine options, plus optional `mediaIntegrationEnabled` and
+  `audioResponseEnabled` (applied live to running surfaces without replacing the renderer); a `sceneRenderer` key an older app wrote is read past), so the version stays and an extension
+  copy that predates it ignores the key within that contract version; `LockScreenScene.sharesRenderer(with:)` names which
   differences make the extension replace a renderer rather than update it.
+- `LockScreenLiveDemand`, `LockScreenMediaExchange`, `LockScreenAudioSpectrumChannel`
+  and `LockScreenSceneLayerExchange` define the on-demand handoff between the app
+  (`LockScreenLiveFeedCoordinator`) and the extension: the extension writes `live-demand.json`
+  when active lock-screen/screen-saver surfaces need media, read audio, or request the
+  script-controlled layer choices of their desktop scene. Only a surface following that
+  desktop can consume the one-shot layer reply, scoped to its presentation, display and
+  configuration revision. No click is replayed and the scene's assets are not republished. The app
+  writes `media-state.json` (plus `media-artwork.rgba` / `media-artwork.png` on artwork change)
+  only on non-tick changes and streams 224 unclamped spectrum bands through a 4096-byte `mmap`
+  seqlock (`audio-spectrum.shm`, no `msync`). Both feeds tear down and delete transient files on
+  display sleep, pause, unlock, extension exit or shutdown.
 - `LockScreenExtensionStatus` is a separate diagnostic exchange (`activation-request.json`,
   `extension-status.json`) that reports a configuration error even when the scene schema cannot
   be decoded; configuration success never substitutes for a rendered-frame acknowledgement. See
@@ -870,7 +951,10 @@ contracts they must agree on:
   time-limited, per-surface runtime counters for power work, off by default (see
   [testing/power-benchmark.md](testing/power-benchmark.md)).
 - `ScreenSaverWebSurface` and `WebWallpaperProtocol` host and describe web wallpapers for the
-  lock screen and the screen saver (selected by `LockScreenScene.webEntryFile`); `LockScreenSurfaceRegistry`,
+  lock screen and the screen saver (selected by `LockScreenScene.webEntryFile`); `LockScreenPointerTracker`
+  maps global CoreGraphics cursor coordinates into per-display normalized hover updates with
+  deduplication and adaptive active/stationary polling cadence inside the extension (zero main-app
+  wakeups); `LockScreenSurfaceRegistry`,
   `LockScreenFrameBacking` and `LockScreenIdleExit` manage surface lifecycle, pixel backing and
   the extension process's exit once nothing uses it, so the next launch runs the registered copy.
 - `LockScreenVideoPlanner` decides, from a scene and the file, which of the extension's own players
@@ -901,11 +985,28 @@ contracts they must agree on:
 
 Rules of the exchange:
 
-- The version-2 manifest carries independent `lockScreenEnabled` and `screenSaverEnabled` flags.
+- The version-3 manifest carries independent `lockScreenEnabled` and `screenSaverEnabled` flags,
+  desktop `scenes`, and optional `lockScreenScenes` and `screenSaverScenes`. An absent list
+  follows the desktop; an explicitly empty list never falls back. The version change makes
+  an older extension refuse independent content rather than silently show the desktop.
+  The current extension also reads version 2 and upgrades it in memory with desktop-following
+  defaults, retaining the previous contract when no independent selections were published.
+  Content selection follows host presentation: idle selects the saver even while locked,
+  locked presentation or session state selects lock-screen content, and unlocked active
+  presentation selects desktop content. Each surface replaces its renderer only when its
+  selected content needs a different renderer. Readiness files identify the content role so
+  a saver frame cannot acknowledge Desktop activation or overwrite a lock-screen error.
+  `LockScreenAcquireReplies` keeps host replies separate from replaceable renderer
+  completions, so an older renderer's cancellation cannot fail the current acquire.
+  Environment-driven replacement is deferred while no presentation consumer can
+  see it; an outstanding host acquire remains an explicit first-frame request.
   The single service journals Desktop and Idle ownership separately; only Desktop ownership
   suspends desktop poster sync, and an Idle-only selection is committed without waiting for an
   unshown surface to be acquired. The bridge exports committed scenes, videos and web projects
   independently of desktop routing or suspension.
+  `nativeWallpaperScenes(wallpaperId:)` exports one installed wallpaper's saved options on
+  enabled, non-mirrored displays without applying it or writing default configuration files.
+  The app stores the two optional library IDs in its preferences, not desktop assignments.
 - A scene's `paused` carries only the user's Play/Pause and power policy: the desktop display
   being suspended, which locking causes by covering it, is not a reason for the lock screen to
   hold still.
@@ -920,8 +1021,12 @@ Rules of the exchange:
   signed extension back against that file, so a dropped entitlement fails packaging instead of
   showing as a lock screen that never starts ([bundle contract](build.md#bundle-contract)).
 - Web wallpapers in the extension get a project-specific WebKit file grant, never the common
-  revisions directory. Network-client access allows wallpaper resources, but capture, audio and
-  author dialogs are disabled. The page's un-ordered scheduling window does not present on the
+  revisions directory. Network-client access allows wallpaper resources, while sound output,
+  capture, clicks, scrolling, keyboard input and author dialogs remain disabled; active, unpaused
+  lock-screen pages receive coalesced synthetic DOM hover events (`deliverPointer` / `deliverPointerExit`
+  through `WebWallpaperProtocol`, since `SchedulingWindow` is never ordered into WindowServer), and
+  media integration and audio response follow the
+  wallpaper's saved settings on active lock-screen and screen-saver surfaces. The page's un-ordered scheduling window does not present on the
   desktop; the existing remote context owns the live layer tree, and suspension freezes it,
   accelerated content included. What goes into that context is the scheduling window's frame
   view layer, the top of the window's own tree: AppKit takes a view's backing layer straight back

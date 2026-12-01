@@ -193,6 +193,152 @@ final class WorkshopUpdateStoreTests: XCTestCase {
         XCTAssertNil(store.available["500"])
         XCTAssertNil(makeStore().available["500"])
     }
+
+    private func settleDetails(_ store: WorkshopUpdateStore) async throws {
+        for _ in 0..<200 where store.isLoadingDetails { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(store.isLoadingDetails)
+    }
+
+    func testCurrentItemsKeepTheirDetailsWithoutBecomingUpdates() async throws {
+        try installed("700", writtenAt: clock)
+        answer = [item("700", updated: clock)]
+        let store = makeStore()
+        store.check(installed: ["700"], library: root)
+        try await settle(store)
+        XCTAssertTrue(store.available.isEmpty)
+        XCTAssertEqual(store.details["700"]?.tags, ["Video"])
+        XCTAssertEqual(makeStore().details["700"], answer.first, "details survive relaunch even without an update")
+        store.selectDetails("700")
+        try await settleDetails(store)
+        XCTAssertEqual(asked, [["700"]], "the update check already fetched fresh details")
+    }
+
+    func testSelectedDetailsAreCachedAndSurviveAnOfflineRefresh() async throws {
+        answer = [item("701", updated: clock)]
+        let store = makeStore()
+        store.checksAutomatically = false
+        store.selectDetails("701")
+        store.selectDetails("701")
+        try await settleDetails(store)
+        XCTAssertEqual(asked, [["701"]], "selection reads missing details once, independently of automatic updates")
+        XCTAssertNotNil(store.details["701"])
+        XCTAssertTrue(store.available.isEmpty, "reading details alone makes no update claim")
+
+        let reopened = makeStore()
+        reopened.selectDetails("701")
+        XCTAssertFalse(reopened.isLoadingDetails, "fresh cached details need no request")
+        XCTAssertEqual(reopened.details["701"], store.details["701"])
+        clock.addTimeInterval(WorkshopUpdateStore.checkInterval + 1)
+        let offline = WorkshopUpdateStore(defaults: defaults, fetch: { _ in throw URLError(.notConnectedToInternet) }, now: { self.clock })
+        offline.selectDetails("701")
+        try await settleDetails(offline)
+        XCTAssertEqual(offline.details["701"], store.details["701"], "offline keeps the last known tags")
+        XCTAssertNil(offline.errorMessage, "optional details do not report an update-check failure")
+        offline.forget(["701"])
+        XCTAssertNil(makeStore().details["701"], "deletion clears the persistent details too")
+    }
+
+    func testLateDetailsCannotReappearAfterDeletionOrReplaceANewDownload() async throws {
+        let gate = Gate()
+        let old = item("702", updated: clock.addingTimeInterval(-3600))
+        let store = WorkshopUpdateStore(defaults: defaults, fetch: { _ in await gate.wait(); return [old] })
+        store.selectDetails("702")
+        await Task.yield()
+        store.forget(["702"])
+        await gate.open()
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertNil(store.details["702"])
+        XCTAssertNil(makeStore().details["702"])
+
+        let secondGate = Gate()
+        let downloading = WorkshopUpdateStore(defaults: defaults, fetch: { _ in await secondGate.wait(); return [old] })
+        downloading.selectDetails("702")
+        await Task.yield()
+        downloading.recordInstalled("702")
+        let new = item("702", updated: clock)
+        downloading.rememberDetails(new)
+        await secondGate.open()
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(downloading.details["702"], new)
+        XCTAssertEqual(makeStore().details["702"], new)
+    }
+
+    func testLocalIdsNeverAskSteamForDetails() {
+        let store = makeStore()
+        for id in ["image-photo", "pixiv-123-p0", "local-clip", "../123"] {
+            store.selectDetails(id)
+            XCTAssertFalse(store.isLoadingDetails)
+        }
+        XCTAssertTrue(store.details.isEmpty)
+        XCTAssertTrue(asked.isEmpty)
+    }
+
+    func testSwitchingAwayDiscardsLateDetailsAndAllowsARetry() async throws {
+        let gate = Gate()
+        let old = item("704", updated: clock)
+        let store = WorkshopUpdateStore(defaults: defaults, fetch: { _ in await gate.wait(); return [old] })
+        store.selectDetails("704")
+        await Task.yield()
+        store.selectDetails("local-image")
+        await gate.open()
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertNil(store.details["704"])
+        store.selectDetails("704")
+        try await settleDetails(store)
+        XCTAssertEqual(store.details["704"], old)
+    }
+
+    func testDismissingAnUpdateHidesThatVersionUntilANewerUpdateArrivesAndClearsOnInstall() async throws {
+        let installedAt = clock.addingTimeInterval(-7200)
+        let firstUpdate = clock.addingTimeInterval(-3600)
+        let newerUpdate = clock.addingTimeInterval(-600)
+        try installed("801", writtenAt: installedAt)
+        answer = [item("801", updated: firstUpdate)]
+        let store = makeStore()
+        store.check(installed: ["801"], library: root)
+        try await settle(store)
+        XCTAssertNotNil(store.available["801"])
+        XCTAssertEqual(store.remoteUpdatedDate(for: "801"), firstUpdate)
+
+        store.dismissUpdate(for: "801", remoteUpdated: firstUpdate)
+        XCTAssertNil(store.available["801"])
+        XCTAssertEqual(store.dismissedUpdateDate(for: "801"), firstUpdate)
+
+        let reopened = makeStore()
+        XCTAssertNil(reopened.available["801"], "dismissal survives relaunch")
+        XCTAssertEqual(reopened.dismissedUpdateDate(for: "801"), firstUpdate)
+        reopened.check(installed: ["801"], library: root)
+        try await settle(reopened)
+        XCTAssertNil(reopened.available["801"], "the same remote version stays hidden on re-check")
+
+        // A newer publication from the author supersedes the dismissed version.
+        answer = [item("801", updated: newerUpdate)]
+        let rechecking = makeStore()
+        rechecking.check(installed: ["801"], library: root)
+        try await settle(rechecking)
+        XCTAssertEqual(rechecking.available["801"]?.timeUpdated, newerUpdate)
+
+        // Dismissing the newer version and then manually installing clears the dismissal record.
+        rechecking.dismissUpdate(for: "801", remoteUpdated: newerUpdate)
+        XCTAssertNotNil(rechecking.dismissedUpdateDate(for: "801"))
+        rechecking.recordInstalled("801")
+        XCTAssertNil(rechecking.dismissedUpdateDate(for: "801"))
+        XCTAssertNil(makeStore().dismissedUpdateDate(for: "801"))
+
+        // An in-flight check finishing after dismissal cannot resurface the dismissed version.
+        try installed("802", writtenAt: installedAt)
+        let inFlight = [item("802", updated: firstUpdate)]
+        let gate = Gate()
+        let racing = WorkshopUpdateStore(
+            defaults: defaults, fetch: { _ in await gate.wait(); return inFlight }, now: { self.clock })
+        racing.check(installed: ["802"], library: root)
+        racing.dismissUpdate(for: "802", remoteUpdated: firstUpdate)
+        await gate.open()
+        try await settle(racing)
+        XCTAssertNil(racing.available["802"], "dismissal made during an in-flight check is respected")
+        racing.forget(["802"])
+        XCTAssertNil(makeStore().dismissedUpdateDate(for: "802"), "forgetting a removed wallpaper clears its dismissal")
+    }
 }
 
 /// Answers the store's details requests in place of Steam.

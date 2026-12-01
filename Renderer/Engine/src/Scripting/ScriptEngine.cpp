@@ -37,7 +37,7 @@ namespace wallpaper
 namespace
 {
 constexpr char kVectorBootstrap[] = R"JS(
-(function() {
+(function(directVectorFields) {
   var EPSILON = 0.00001;
   var DEG2RAD = Math.PI / 180;
   var RAD2DEG = 180 / Math.PI;
@@ -115,20 +115,29 @@ constexpr char kVectorBootstrap[] = R"JS(
             var source = a[fields[j]];
             this[fields[j]] = isVector ? (source === undefined ? 0 : source) : lenient(source);
           }
-        } else if (a === undefined) {
+        } else if (a === undefined && !directVectorFields) {
           for (var k = 0; k < size; ++k) this[fields[k]] = 0;
         } else {
           // A lone number fills every component. With a second number, the
           // components the call does not name are zero, and a Vec4 given three
           // numbers repeats the third as its fourth.
+          if (a === undefined) a = b = c = d = 0;
+          var second = typeof b === 'number' ? b : a;
           var third = a;
           if (typeof c === 'number') third = c;
           else if (typeof b === 'number') third = 0;
-          var set = [a,
-                     typeof b === 'number' ? b : a,
-                     third,
-                     typeof d === 'number' ? d : third];
-          for (var m = 0; m < size; ++m) this[fields[m]] = set[m];
+          var fourth = typeof d === 'number' ? d : third;
+          if (directVectorFields) {
+            // QuickJS embeds the property atoms for named writes. Ordinary
+            // assignments still call inherited setters, including on subclasses.
+            this.x = a;
+            this.y = second;
+            if (size >= 3) this.z = third;
+            if (size === 4) this.w = fourth;
+          } else {
+            var set = [a, second, third, fourth];
+            for (var m = 0; m < size; ++m) this[fields[m]] = set[m];
+          }
         }
       }
     };
@@ -643,7 +652,7 @@ constexpr char kVectorBootstrap[] = R"JS(
   Object.keys(exposed).forEach(function(key) {
     if (typeof globalThis[key] !== 'function') globalThis[key] = exposed[key];
   });
-})();
+})
 )JS";
 
 
@@ -1018,8 +1027,9 @@ constexpr char kSettingMarker = '\x03';
 // The prologue shares the first line with the text so line numbers stay the author's.
 std::string WrapScript(const std::string& body) {
     std::string wrapped =
-        "(function(thisLayer,thisObject,thisScene,createScriptProperties,scriptProperties,"
+        "(function(thisScene,createScriptProperties,scriptProperties,"
         "__wmNs,__wmNamed,__wmHooks){"
+        "with(__wmHooks.scope){return(function(){"
         "__wmHooks.wid=function(){try{return __workshopId}catch(__wmE){return undefined}};";
     wrapped += body;
     wrapped += "\n;return{";
@@ -1028,7 +1038,7 @@ std::string WrapScript(const std::string& body) {
         if (i != 0) wrapped += ',';
         wrapped += name + ":typeof " + name + "==='function'?" + name + ":void 0";
     }
-    wrapped += "}})";
+    wrapped += "}})()}})";
     return wrapped;
 }
 
@@ -1084,7 +1094,8 @@ constexpr const char* kLibFnNames[kLibFnCount] = {
     X(soundSetMuted) X(puppet) X(puppetName) X(puppetCreate) X(timeline) X(sheet) X(sheetInfo) X(video) \
     X(audioMark) X(audioGeneration) X(audio) X(shortcutValue) X(requestShortcut) X(timeOfDay)       \
     X(effectVisible) X(setEffectVisible) X(effectExists) X(effectCount) X(effectAt) X(effectByName) \
-    X(effectName) X(effectMaterialCount) X(effectMaterialByName) X(setMaterialConstant) X(setMaterialProperty) \
+    X(effectName) X(effectMaterialCount) X(effectMaterialByName) X(effectMaterialProperty) \
+    X(setMaterialConstant) X(setMaterialProperty) \
     X(executeMaterialFunction) X(rotateObjectSpace) X(isCamera) X(storage) X(bone)                \
     X(layerFlag) X(setLayerFlag) X(cursorTarget) X(setCursorTarget) X(sortOrder) X(setSortOrder) \
     X(light) X(setLight) X(soundMember) X(setSoundMember) X(cameraTransforms) X(setCameraTransforms) \
@@ -1564,7 +1575,7 @@ bool ScriptEngineContext::Call(ScriptGuard* guard, const char* entry, LibFn fn,
         } restore_call {active_call, previous_call};
         ++g_call_counts.library_calls;
         answer = JS_Call(ctx, lib[fn], JS_UNDEFINED, argc, argv);
-        if (! JS_IsException(answer) && PumpJobs()) {
+        if (! JS_IsException(answer) && previous_call == kLibFnCount && PumpJobs()) {
             // The call itself finished, but a job it queued did not: the call counts as
             // interrupted and its answer is not used.
             JS_FreeValue(ctx, answer);
@@ -1806,8 +1817,13 @@ bool ScriptEngineContext::EnsureReady() {
         return false;
     };
     {
-        JSValue vectors = JS_Eval(ctx, kVectorBootstrap, std::strlen(kVectorBootstrap), "<vectors>",
+        JSValue install = JS_Eval(ctx, kVectorBootstrap, std::strlen(kVectorBootstrap), "<vectors>",
                                   JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(install)) return fail("vector classes");
+        const char* setting = std::getenv("WALLPAPER_MACHINE_SCRIPT_VECTOR_FIELDS");
+        JSValue direct = JS_NewBool(ctx, !setting || std::string_view(setting) != "0");
+        JSValue vectors = JS_Call(ctx, install, JS_UNDEFINED, 1, &direct);
+        JS_FreeValue(ctx, install);
         if (JS_IsException(vectors)) return fail("vector classes");
         JS_FreeValue(ctx, vectors);
     }
@@ -2012,7 +2028,7 @@ JSValue ScriptEngineContext::NativeCall(int id, int argc, JSValueConst* argv) {
         return text(rt_ != nullptr ? rt_->InitialLayerConfigJson(str(0)) : std::string());
     case kNative_visible: return boolean(node_known() && rt_->NodeVisible(str(0)));
     case kNative_setVisible:
-        if (rt_ != nullptr) rt_->SetNodeVisible(str(0), flag(1));
+        if (rt_ != nullptr) rt_->SetNodeVisible(str(0), flag(1), flag(2));
         return JS_UNDEFINED;
     case kNative_origin: {
         const auto v = node_known() ? rt_->NodeTranslate(str(0)) : linalg::Vector3f(0, 0, 0);
@@ -2052,7 +2068,7 @@ JSValue ScriptEngineContext::NativeCall(int id, int argc, JSValueConst* argv) {
         return value.has_value() ? number(static_cast<double>(*value)) : JS_UNDEFINED;
     }
     case kNative_setAlpha:
-        if (rt_ != nullptr) rt_->SetNodeAlpha(str(0), static_cast<float>(num(1)));
+        if (rt_ != nullptr) rt_->SetNodeAlpha(str(0), static_cast<float>(num(1)), flag(2));
         return JS_UNDEFINED;
     case kNative_text: return text(rt_ != nullptr ? rt_->NodeText(str(0)) : std::string());
     case kNative_setText:
@@ -2359,7 +2375,9 @@ JSValue ScriptEngineContext::NativeCall(int id, int argc, JSValueConst* argv) {
     }
     case kNative_shortcutValue: {
         if (rt_ == nullptr) return JS_UNDEFINED;
-        const DynamicValue* property = rt_->FindPropertyValue(str(0));
+        const auto name = str(0);
+        if (! rt_->IsUserShortcutProperty(name)) return JS_UNDEFINED;
+        const DynamicValue* property = rt_->FindPropertyValue(name);
         if (property == nullptr) return JS_UNDEFINED;
         return text(property->getType() == DynamicValue::String ? property->getString() : property->toString());
     }
@@ -2482,6 +2500,14 @@ JSValue ScriptEngineContext::NativeCall(int id, int argc, JSValueConst* argv) {
         const double index = num(1);
         if (rt_ == nullptr || index < 0) return JS_UNDEFINED;
         const auto values = rt_->EffectMaterialConstant(str(0), static_cast<std::size_t>(index), str(2));
+        if (values.empty()) return JS_UNDEFINED;
+        JSValue out = JS_NewArray(ctx);
+        for (uint32_t i = 0; i < values.size(); ++i) JS_SetPropertyUint32(ctx, out, i, JS_NewFloat64(ctx, values[i]));
+        return out;
+    }
+    case kNative_effectMaterialProperty: {
+        if (rt_ == nullptr) return JS_UNDEFINED;
+        const auto values = rt_->EffectMaterialProperty(str(0), str(1));
         if (values.empty()) return JS_UNDEFINED;
         JSValue out = JS_NewArray(ctx);
         for (uint32_t i = 0; i < values.size(); ++i) JS_SetPropertyUint32(ctx, out, i, JS_NewFloat64(ctx, values[i]));

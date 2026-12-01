@@ -36,16 +36,18 @@ App/                               WallpaperMachine application target sources o
     Automation/                    keyboard shortcuts, App Intents, links, weekday/solar/appearance selection rules,
                                    temporary Focus choices with restoration, and the menu bar menu's layout
                                    (StatusMenuModel: flat for one display, a submenu per display for more),
-                                   the menu bar panel's (StatusPanelModel, its quick-switcher draw) and what a
-                                   click on the icon opens (StatusItemClick)
+                                   the menu bar panel's (StatusPanelModel, its quick-switcher draw), whether the
+                                   menu bar icon is shown (MenuBarIconVisibility), and what a click on the icon
+                                   opens (StatusItemClick)
     Desktop/                       multi-display copy/swap and recovery, desktop picture APIs, original-wallpaper ledger,
                                    scoped poster sync, read-only Space topology, presentation policy, playback rules,
                                    system conditions, display refresh and the screen shape of a display id,
-                                   Finder's desktop icons (FinderDesktopIcons) and the notch strip (NotchMaskController)
+                                   Finder's desktop icons (FinderDesktopIcons), the notch strip (NotchMaskController)
+                                   and the clocks and dates on the desktop (DesktopWidget*)
     Diagnostics/                   runtime diagnostics session, diagnostics report, session ledger, counter sampling, energy readout,
                                    memory-pressure log and per-wallpaper energy ratings
-    GitHub/                        GitHub release client, update models, update store, installer, what's-new records,
-                                   and the update checks, prompt and window (AppUpdateCoordinator)
+    GitHub/                        signed Sparkle update checks, first-party transport, persistent reminders
+                                   and localized release history
     Library/                       ClientPaths (owns the app-support layout), import/deletion, still-image wallpapers,
                                    collections, presets, history, compatibility checks, the video black-bar check, backup and restore,
                                    the search's text folding (LibrarySearchText),
@@ -56,7 +58,8 @@ App/                               WallpaperMachine application target sources o
                                    and SIGTERM/SIGHUP as a quit (TerminationSignalRelay);
                                    ProcessSignals makes a broken pipe a write error;
                                    the one-copy-per-library lock and the second launch's hand-over
-                                   (InstanceLock, SingleInstance)
+                                   (InstanceLock, SingleInstance); the feature an update introduces once
+                                   (FeatureIntroduction)
     Keychain/                      KeychainGenericPassword: the login-keychain item the pixiv and Steam sign-ins are kept in
     Localization/                  AppLanguage.swift: shipped-language registry and the language preference store;
                                    on-device translation (OnDeviceTranslating, SystemTranslation, TranslationSessionHost)
@@ -71,10 +74,15 @@ App/                               WallpaperMachine application target sources o
     Pixiv/                         pixiv browsing, sign-in session, downloads and still-wallpaper packaging
     Playlist/                      per-display playlists: model, planner, store and the scheduler that switches wallpapers
     Preview/                       isolated live preview inputs, lifecycle, WebKit and scene/video surfaces
-    Steam/                         SteamCMD runtime discovery and setup state
+    Steam/                         SteamCMD runtime discovery and setup state; the app's own Steam client for
+                                   QR-code sign-ins (QR sign-in, connection manager, depot content)
     Support/                       the one-time prompts: support after a downloaded wallpaper is applied,
                                    the later star request, the performance data question, the
-                                   subscriptions offer and the Discord invitation
+                                   subscriptions offer and the Discord invitation; and the JSON helpers the stores
+                                   and import checks of several domains share (PreservedJSON for a saved value with
+                                   an entry this build cannot read, StrictJSONValue for telling a Boolean from a number,
+                                   RawJSONSchema and RawJSONField for the field rules a record from outside meets
+                                   before its lenient decoder reads it)
     SystemMedia/                   shared now-playing session (MediaRemote, Music/Spotify
                                    AppleScript fallback) and artwork for Web and Scene media integration
     Telemetry/                     Send performance data: report schema, frame windows, local spool, upload;
@@ -96,10 +104,10 @@ App/                               WallpaperMachine application target sources o
     Library/ Inspector/            the Installed page and the installed wallpaper's inspector
     Discover/ Downloads/           the Steam Workshop page and its inspector; the downloads button, list and dialog
     Pixiv/                         the pixiv page, its inspector and toolbar pill
-    Settings/                      Settings infrastructure (rows, groups, search) and the eleven sections
+    Settings/                      Settings infrastructure (rows, groups, search) and the twelve sections
     Welcome/                       the first-run guide and the support prompt
     MenuBar/                       the menu bar panel: its popover, controller and view
-    Components/ Theme/             shared views; accent and surface palettes
+    Components/ Theme/             shared views; accent and surface palettes, type scale
     Localization/ Images/          PanelLocale and L(); the image pipeline and animated preview
   Resources/                       Info.plist, string catalogs, Assets.xcassets (tray icon, Dock icon image sets),
                                    AppIcon.icon; app resources only
@@ -114,7 +122,7 @@ Shared/                            contracts compiled into both targets: lock-sc
 Resources/StarterWallpaper/        bundled sample wallpaper (Aurora.mp4, preview.jpg, project.json)
 Resources/ReleaseBanners/          release banners, x.y.z.jpg, x.y.z.zh-Hans.jpg and x.y.z.ko.jpg (or .png), shown in CHANGELOG.md and on the release page
 Resources/ReleaseNotes/            developer's notes, x.y.z.md, x.y.z.zh-Hans.md and x.y.z.ko.md, printed as written in a version's notes
-Resources/Seasonal/                source pictures of seasonal looks that scripts/brand.py composes (halloween-night.jpg)
+Resources/Seasonal/                source pictures of seasonal looks that scripts/brand.py composes (halloween-night.jpg, christmas-night.jpg)
 Tests/Unit/<Domain>/               WallpaperMachineTests, one folder per App/Services domain plus Panel for
                                    Views/ControlPanel; hosted in the app binary
 Tests/UI/                          WallpaperMachineUITests; desktop-driving XCUITest suite
@@ -127,10 +135,18 @@ scripts/                           developer command line; Python only
                                    xcode.py quiet runner: full tool output to artifacts/, failures on screen,
                                    dmg.py drag-to-install disk image, bundle_contract.py signed entitlements and
                                    Info.plist keys of the built app, notary.py Apple notarization and stapling,
+                                   macho.py a Mach-O file's load commands and rpaths, read from otool listings,
+                                   spdx.py the SPDX license expression grammar and its verdict under a policy,
                                    wordmark.py logo outlines for brand.py,
                                    localization.py the language registry and string-format rules the catalog
                                    test and crowdin_sync.py share)
+    notes/                         the parts of release_notes.py, one module per collaborator: commits (git),
+                                   model (the release-notes gateway), contributors (GitHub's REST API), changelog
+                                   (the CHANGELOG.md format the app parses, which sparkle_release.py reads too),
+                                   and versions and languages, which talk to nothing
   tests/                           unit tests for the scripts, run by scripts/test.py
+  code_health_baseline.json        the code health ratchet: every file CodeScene scores below 9.0, with the score it
+                                   may not fall under; written by check_code_health.py --update-baseline
 Packaging/WallpaperMachine.entitlements  the host app's hardened-runtime entitlements; scripts/package.py signs them in
 Packaging/dmg/                     disk-image window background (background.png, @2x); generated by scripts/brand.py --dmg
 Renderer/                          the renderer, this project's code: the Rust workspace and the C++ scene engine with
@@ -190,6 +206,8 @@ build/                             Git-ignored: Xcode derived data and built pro
                                    claude-code-review.yml and steamcmd-canary.yml (daily check of Valve's newest
                                    SteamCMD, scripts/steamcmd_canary.py)
 .github/actions/prepare-build/     composite action: Xcode, Homebrew packages and the build caches
+.codescene/code-health-rules.json  CodeScene rule sets: the three code health rules that are off for test code;
+                                   read by the cs CLI and scripts/check_code_health.py
 ```
 
 Git-ignored and machine-local, never committed: `artifacts/`, `build/`, the agent tool
@@ -235,6 +253,7 @@ Things that must not appear:
 | `App/Bridge/Generated/` | Produced by `scripts/build.py` (`uniffi-bindgen` over `libwallpaper_bridge.a`). Hand edits are overwritten. |
 | `ThirdParty/` | Vendored third-party code, governed by `ThirdParty/provenance.json` and [../LICENSING.md](../LICENSING.md). |
 | `Packaging/dmg/` | Generated by `python3 scripts/brand.py --dmg` and committed; `scripts/package.py` lays the disk-image window over it. Regenerate rather than edit. |
+| `scripts/code_health_baseline.json` | Written by `python3 scripts/check_code_health.py --update-baseline` and committed ([testing/README.md](testing/README.md#code-health-check)). Regenerate rather than edit. |
 | `artifacts/` | Disposable, Git-ignored. Test and verification evidence, including the full `xcodebuild`/`cargo` logs the scripts keep off the terminal; removable with `scripts/clean.py`. |
 | `build/` | Disposable, Git-ignored. Xcode derived data and built products only. |
 | `.ignore` | Paths `rg`/`fd` skip by default: `docs/archive/`, `docs/testing/archive/`, `App/Bridge/Generated/`, `ThirdParty/`. `rg -u` searches them. |

@@ -40,6 +40,7 @@ namespace wallpaper
 class DynamicValue;
 class ScriptEngine;
 class SceneScriptProgram;
+struct SceneLayerState;
 struct SceneMaterial;
 struct SceneGeneralState;
 struct SceneForceState;
@@ -178,6 +179,9 @@ public:
     void          SetCursorButtons(uint32_t down, uint32_t pressed, uint32_t released);
     void          BeginFrame();
     DynamicValue* FindPropertyValue(std::string_view name) const;
+    /// True only for properties declared with `type: "usershortcut"` in `project.json`.
+    /// Prevents non-shortcut properties (such as `text`) from triggering `engine.openUserShortcut`.
+    bool          IsUserShortcutProperty(std::string_view name) const;
     /// The live value a setting bound to property `name` follows. A name the table does not
     /// declare gets a value that holds `authored` until a property document supplies the
     /// name, so a binding made before the name appeared follows it once it does (a name
@@ -401,6 +405,10 @@ public:
     /// holds it now: what the scene or a script set, else the shader's default; empty when the
     /// pass has no such constant.
     std::vector<float> EffectMaterialConstant(std::string_view reference, std::size_t pass_index,
+                                              std::string_view name) const;
+    /// Reads a material property alias directly from an effect (the first pass defining `name`),
+    /// reversing `rad2deg` on scalar angles to match `SetEffectMaterialProperty`.
+    std::vector<float> EffectMaterialProperty(std::string_view reference,
                                               std::string_view name) const;
     bool          SetEffectMaterialProperty(std::string_view reference, std::string_view name,
                                             std::span<const float> values, bool scalar);
@@ -629,7 +637,7 @@ public:
     // matched across every registered timeline.
     ScalarAnimationPlayback* FindAnimationByName(std::string_view animation_name) const;
     void RegisterSceneScript(std::string script_source, std::string layer_name);
-    void RegisterNodeVideoTexture(std::string name, std::string texture_key);
+    void RegisterNodeVideoTexture(std::string name, std::string texture_key, double duration_seconds = 0.0);
     void RegisterSoundLayer(std::string name, std::shared_ptr<WPSoundStream> stream);
     /// A sound layer's script members (we_ss_reg_SoundLayer 0x1401F7090, decompiles/A-7j.md):
     /// `mintime`, `maxtime` and `playbackmode` reach the stream; `attenuation`, `mindistance`,
@@ -747,8 +755,10 @@ public:
     // Absent when the layer owns no material the runtime can tint, which the
     // script layer reports as its own remembered value instead of a false 1.
     std::optional<float> NodeAlpha(std::string_view name) const;
-    bool            SetNodeAlpha(std::string_view name, float value);
-    bool            SetNodeVisible(std::string_view name, bool visible);
+    bool            SetNodeAlpha(std::string_view name, float value, bool interactive = false);
+    bool            SetNodeVisible(std::string_view name, bool visible, bool interactive = false);
+    std::string     CaptureLayerState() const;
+    std::optional<bool> ApplyLayerState(const SceneLayerState& state);
     bool            SetNodeTranslate(std::string_view name, const linalg::Vector3f& value);
     bool            SetNodeScale(std::string_view name, const linalg::Vector3f& value);
     bool            SetNodeAlignment(std::string_view name, std::string alignment);
@@ -1323,7 +1333,17 @@ private:
     struct NodeAlphaBinding {
         std::vector<std::shared_ptr<SceneMaterial>> materials;
         float                                       value { 1.0f };
+        bool                                        interactive { false };
     };
+    bool                                                           m_has_interactive_layer_state { false };
+    template<typename T>
+    struct ImportedValue { T original; T applied; };
+    struct ImportedLayer {
+        int32_t id;
+        std::optional<ImportedValue<bool>> visible;
+        std::optional<ImportedValue<float>> alpha;
+    };
+    std::vector<ImportedLayer>                                     m_imported_layers;
     std::unordered_map<std::string, NodeAlphaBinding>              m_node_alpha;
     struct ScalarAnimationBinding {
         std::string layer_name;

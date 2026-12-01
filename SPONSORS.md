@@ -14,7 +14,8 @@ WallpaperMachine is free and open source. The signed download costs nothing,
 and the complete source is here to build.
 
 It is a project of [MMFoundation](https://github.com/MMFoundation), the
-open-source organization that also makes OhMyShot. Sponsoring happens on
+open-source organization that also makes [OhMyShot](https://www.ohmyshot.org), a capture
+tool for the Mac. Sponsoring happens on
 MMFoundation's Open Collective, where every contribution and expense is public.
 
 <p align="center">
@@ -27,7 +28,9 @@ On [Open Collective](https://opencollective.com/mmfoundation) you can give once 
 every month. The money goes to MMFoundation and backs its work on WallpaperMachine
 and OhMyShot. Every contribution, and every expense with its receipt, is public
 there. The tiers are recognition only: sponsoring unlocks nothing, and the app stays
-the same for everyone.
+the same for everyone. Sponsors appear in the
+[README](README.md#sponsors-on-open-collective), a company with its logo and a link and
+a person with their avatar, as Open Collective draws them.
 
 ## Priority Support.
 

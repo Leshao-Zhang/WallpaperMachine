@@ -57,14 +57,32 @@ Adding a new target, source directory, resource or build setting means editing
   `init(processRunner: any SteamCMDProcessRunning = SteamCMDProcessRunner())`,
   `init(currentAppURL: URL = Bundle.main.bundleURL, fileManager: FileManager = .default)`.
   Where the seam needs more than one implementation, declare a `Sendable`
-  protocol (`AppUpdateClient`, `SteamCMDProcessRunning`) and inject `any` of it.
+  protocol (`SteamCMDProcessRunning`) and inject `any` of it.
   Reaching for a singleton or `Bundle.main` in the middle of a method is what
   makes a type untestable; put it in the initializer default instead.
 - **Filesystem and process work belongs in an `actor`** (`WallpaperImportService`,
-  `WorkshopDownloader`); observable UI state belongs in a `@MainActor` store
-  (`BridgeStore`, `WorkshopStore`, `AppUpdateStore`). Long operations honour
-  cancellation with `try Task.checkCancellation()` and clean up staging in
-  `defer`.
+  `UserAssetWorker`, `LockScreenExtensionRegistration`); observable UI state
+  belongs in a `@MainActor` store (`BridgeStore`, `WorkshopStore`,
+  `SoftwareUpdateStatus`). Long operations honour cancellation with
+  `try Task.checkCancellation()` and clean up staging in `defer`.
+- **A decision over several facts is a value computed by a pure function.** When
+  a host, scheduler or service chooses among outcomes from more than three
+  inputs, the inputs go into a small `Facts` struct, a `static` function that
+  touches no store computes the outcome, and a table test covers it:
+  `NativeVideoStoragePolicy.classify(_:)` over its `Facts`, and
+  `WallpaperPresentationAuthority.suspensionReasons(for:)` over the struct it
+  calls `Request`. A fact that is observed state, and that the caller reads only
+  on some paths, reaches the function as a closure, so it is still read only when
+  it decides the outcome; the table test records which closures each row asked:
+  `PlaylistRotationStep.classify(_:isOutOfSight:)` and
+  `WorkshopDownloadStage.classify(_:needsSetup:needsResources:)`. The caller
+  applies the outcome at once and per item, because
+  several of these passes are re-entered or overtaken while they run: a store
+  write inside `PlaylistScheduler.evaluate()` posts
+  `PlaylistStore.didChangeNotification`, which runs `evaluate()` again before the
+  loop continues, and `NativeVideoWallpaperHost.apply(_:)` suspends between
+  displays while the bridge goes on committing snapshots. A decision computed
+  for a whole batch can be stale by the time its second item is applied.
 - **Stateless namespaces are `enum` with `static` members**, not empty structs or
   classes (`AppLog`, `ClientPaths`).
 - **Errors are typed values, not strings**: a small struct conforming to
@@ -154,8 +172,41 @@ How the panel runs (controller, actions, observation, window hosting) is in
   Settings sections and the Quick Settings tiles draw a white filled symbol on a
   coloured rounded square (`SymbolTile`), as System Settings does. Never copy
   Apple's symbol artwork, or another icon set, into the repository.
+- **Play and Apply keep their own symbols.** `play.fill` is only Play (starting a
+  rotation) and resuming playback. Putting a wallpaper on a display (Apply wallpaper,
+  Download and apply, a tile's Apply item, the mark of an apply that waits) draws
+  `ApplyOffer.symbol`, and Reapply `ApplyOffer.reapplySymbol`; a download's pause,
+  cancel, resume and retry draw `DownloadRowAction.systemImage`, wherever the control
+  sits. Read these names instead of writing the symbol again.
 - **Colours** come from `\.panelTheme` (`AccentPalette`, `SurfacePalette`) or the
-  system's semantic colours; a view never hardcodes a colour value.
+  system's semantic colours; a view never hardcodes a colour value. A control that cannot be
+  used fades by `PanelTheme.disabledOpacity` (`.panelDisabledOpacity(isEnabled)`), never by an
+  amount of its own; the Steam Workshop tile's ring, which sits on a dimmed picture, is the one
+  named exception. Over a picture use `SurfacePalette`'s scrim, mark and control tokens; never
+  `.black`, `.white`, a named hue or the hierarchical `.secondary` and `.tertiary`, which ignore
+  the tone. `scripts/tests/test_panel_design_tokens.py` fails on a raw colour in a file not on its
+  allowlist, which only shrinks.
+- **Buttons** with words are `.panelPrimary` (the one accent action of a place),
+  `.panelSecondary` beside it, in the same `PrimaryButtonStyle.Size`, and `.panelLink` for an
+  action within a sentence's reach; a link sets no font, so it takes the text's around it (a
+  notice's, or `.panel(.callout)` with `.labelStyle(.panelLinkRow)` for the column of links under
+  an inspector's notes, in every inspector). An action link on its own in an inspector card
+  (Center, Check again, Delete…) is `.panelCardLink`, which sets `.panel(.label)` and a 20-point
+  click target. Something that removes or deletes is `Button(role: .destructive)`, which both
+  draw in the danger colour; never a flag of a style's own. A glyph button beside the accent
+  action (favorite, the more menu) is `InspectorIconButtonStyle`; one beside a quiet button
+  (Share, pixiv's Cancel) is `.panelSecondary` at that button's size, so the two share their fill
+  and hairline. The system `.bordered` and `.link` styles
+  ignore the panel's palettes; the few left outside the inspectors are a backlog, not a pattern.
+- **Type** comes from the roles of `PanelFont` (`Theme/PanelFont.swift`), named for what the text
+  is (`.title`, `.sectionHeader`, `.body`, `.callout`, `.caption`…): `.font(.panel(.body))`, or
+  `.panelFont(.eyebrow)` where the role also sets capitals and tracking. A size taken from a
+  control's geometry (a glyph in a disc) is `PanelFont.proportional(to:ratio:weight:)`, and
+  AppKit code that measures the panel's text reads the role's `nsFont` or `lineHeight`, so what
+  is measured is what is drawn. A new size that fits no role is a new role, not a literal.
+  `scripts/tests/test_panel_design_tokens.py` fails on a raw `.system(size:)`,
+  `systemFont(ofSize:)` or system text style in a file not on its allowlist; migrate a listed
+  file and delete its entry.
 - **Accessibility.** Every icon-only control has an accessibility label
   (`L("…")`); an error or a status change is announced; the keyboard paths stay
   (grid arrows, Home and End, Return and Space, the Escape chain, Command-F for the
@@ -168,7 +219,11 @@ How the panel runs (controller, actions, observation, window hosting) is in
   static text, not on a container, where it can swallow button clicks. The tabs,
   the toolbar, tiles and Settings are not selectable.
 - **No per-frame or idle work.** Anything that animates on its own reads
-  `\.panelIsVisible` and Reduce Motion and stops when either says so; no timer runs
+  `\.panelIsVisible` and Reduce Motion and stops when either says so. Work of unknown
+  length shows `ProgressRing(value: nil)` (or `LoadingRing`) or `ProgressBar(value: nil)`,
+  never a `ProgressView` without a `value:`, which keeps turning;
+  `scripts/tests/test_panel_progress_indicators.py` enforces this. A window outside the
+  panel that shows them sets `\.panelIsVisible` itself. No timer runs
   while the window is hidden; grids are lazy; nothing walks the library on a
   download tick. A grid tile builds only what it shows: a control hidden with
   `.opacity(0)` still costs its whole view tree in every tile, and scrolling builds
@@ -182,7 +237,10 @@ How the panel runs (controller, actions, observation, window hosting) is in
   `.fixedSize(horizontal: false, vertical: true)` on wrapping text there. Any
   minimum width beside the open inspector makes AppKit throw "needing another
   Update Constraints in Window pass" when the window shrinks to its floor; the
-  render tests that shrink the window catch it.
+  render tests that shrink the window catch it. A form whose controls line up beside
+  their labels sizes the labels with `ColumnLabel` (the widest label of the form in the
+  language on show), with `DisplaysRowLayout(keepsTextWidth:)` where the control may go
+  under its label, never with a fixed width that a longer translation wraps in.
 
 ## Python scripts
 
@@ -195,6 +253,9 @@ How the panel runs (controller, actions, observation, window hosting) is in
   exit code (`0`/`1`) rather than calling `sys.exit` from nested helpers. Scripts
   that only orchestrate subprocesses may instead translate
   `subprocess.CalledProcessError` into that process's return code.
+- A script whose `main()` runs more than two stages passes one context value to
+  the stage functions (`Session` in `scripts/perf_bench.py` is such a value) and
+  computes its exit status in one pure function.
 - Shared logic goes in `scripts/lib/` — repository paths in `scripts/lib/paths.py`,
   status markers in `scripts/lib/glyphs.py`. Do not recompute the repository root
   or re-derive shared paths in a new script.

@@ -219,6 +219,10 @@ final class DesktopWallpaperSync {
     private let retainedDisplays: @MainActor () -> Set<String>
     private var knownDisplays = Set<String>()
     private var retry: Task<Void, Never>?
+    private var posterWorker: Task<Void, Never>?
+    private var posterWrite: Task<Void, Never>?
+    private var pendingSynchronizationAttempt: Int?
+    private var stopping: Task<Void, Never>?
     /// Synchronizes again once unconfirmed poster writes should read back.
     private var confirming: Task<Void, Never>?
     private let confirmationDelay: Duration
@@ -307,6 +311,30 @@ final class DesktopWallpaperSync {
     private var stopped = false
     private var pendingRequest = CaptureRequest.none
     var isSuspended: Bool { stopped }
+
+    /// The newest poster taken on `display` (its physical number) from a surface still on screen,
+    /// whatever its scope, when it has settled: taken while the wallpaper presented after the
+    /// settle captures of its start could land, or given back as settled. The wallpaper's own
+    /// pixels past any intro, for a picture of the desktop in the panel. Nil while the sync is
+    /// suspended or the display has no such poster.
+    func settledPoster(display: String) -> Data? {
+        guard !stopped else { return nil }
+        var newest: (arrival: UInt64, poster: Data)?
+        for surface in surfaces() where surface.display == display && hasSettledPoster(surface) {
+            let key = ObjectIdentifier(surface.layer)
+            guard let poster = posters[key], let arrival = arrivals[key],
+                  arrival >= newest?.arrival ?? 0 else { continue }
+            newest = (arrival, poster)
+        }
+        return newest?.poster
+    }
+
+    /// Whether the sync asked `layer` for a frame that has not come yet. A request from anyone
+    /// else would then take its place, since a renderer answers piled-up requests with one frame
+    /// that carries the newest request's context, and the sync would drop that frame.
+    func awaitsFrame(from layer: CALayer) -> Bool {
+        !stopped && awaitingFrames.contains(ObjectIdentifier(layer))
+    }
 
     /// `excludedWindows` names windows that are not a desktop's picture now, such as the paused
     /// wallpaper a display keeps for a desktop the person left: their frame belongs to that desktop.
@@ -661,8 +689,15 @@ final class DesktopWallpaperSync {
         synchronizeAllSpaces()
     }
 
-    func stop() {
-        do { try stopAndRestore() } catch { report(error) }
+    @discardableResult
+    func stop() -> Task<Void, Never> {
+        suspendForNativeProvider()
+        if let stopping { return stopping }
+        let task = Task {
+            do { try await stopAndRestore() } catch { report(error) }
+        }
+        stopping = task
+        return task
     }
 
     /// Stop poster writes without restoring through the legacy image API. The
@@ -670,6 +705,9 @@ final class DesktopWallpaperSync {
     /// alive until that provider releases ownership.
     func suspendForNativeProvider() {
         stopped = true
+        pendingSynchronizationAttempt = nil
+        posterWrite?.cancel()
+        posterWorker?.cancel()
         retry?.cancel()
         confirming?.cancel()
         confirming = nil
@@ -701,9 +739,14 @@ final class DesktopWallpaperSync {
         arrivals.removeAll()
     }
 
-    func stopAndRestore() throws {
+    func drainPendingWrites() async {
+        await posterWorker?.value
+    }
+
+    func stopAndRestore() async throws {
         suspendForNativeProvider()
-        try ledger.restoreAll()
+        await drainPendingWrites()
+        try await ledger.restoreAll()
     }
 
     /// Native Desktop/Idle restoration signals WallpaperAgent to reload. Wait
@@ -719,10 +762,11 @@ final class DesktopWallpaperSync {
         wait: () async throws -> Void = { try await Task.sleep(for: .milliseconds(200)) }
     ) async throws {
         suspendForNativeProvider()
+        await drainPendingWrites()
         for attempt in 0..<25 {
             try Task.checkCancellation()
             do {
-                try ledger.restoreAll()
+                try await ledger.restoreAll()
                 return
             } catch {
                 guard attempt < 24 else {
@@ -843,6 +887,25 @@ final class DesktopWallpaperSync {
     }
 
     private func synchronizeAllSpaces(attempt: Int = 0) {
+        guard !stopped else { return }
+        pendingSynchronizationAttempt = attempt
+        posterWrite?.cancel()
+        guard posterWorker == nil else { return }
+        posterWorker = Task { [weak self] in
+            guard let self else { return }
+            while !self.stopped, let attempt = self.pendingSynchronizationAttempt {
+                self.pendingSynchronizationAttempt = nil
+                let write = Task { await self.performSynchronization(attempt: attempt) }
+                self.posterWrite = write
+                await write.value
+                self.posterWrite = nil
+            }
+            self.posterWorker = nil
+        }
+    }
+
+    private func performSynchronization(attempt: Int) async {
+        guard !stopped, !Task.isCancelled else { return }
         let surfaces = surfaces()
         let keys = Set(surfaces.map { ObjectIdentifier($0.layer) })
         posters = posters.filter { keys.contains($0.key) }
@@ -886,13 +949,17 @@ final class DesktopWallpaperSync {
         retry?.cancel()
         defer { scheduleConfirmation() }
         do {
-            try ledger.synchronize(posters: byDisplay, liveDisplays: Set(surfaces.map(\.display)).union(retained),
+            try await ledger.synchronize(posters: byDisplay, liveDisplays: Set(surfaces.map(\.display)).union(retained),
                                    targetSpaces: targetSpaces, spacePosters: spacePosters)
+            guard !stopped, !Task.isCancelled else { return }
             synchronizedSurfaces = Dictionary(surfaces.map { (ObjectIdentifier($0.layer), $0.display) }) { first, _ in first }
+        } catch is CancellationError {
+            synchronizedSurfaces = nil
         } catch {
             // A display whose picture could not be put back is tried again by the next change of
             // windows, even one that leaves them as they are.
             synchronizedSurfaces = nil
+            guard !stopped, !Task.isCancelled else { return }
             report(error)
             // Retry native asynchronous acknowledgement/Space creation races,
             // not the initial update. Never require the user to visit a Space.

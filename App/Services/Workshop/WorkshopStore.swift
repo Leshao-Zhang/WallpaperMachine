@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct WorkshopQuery: Equatable, Sendable {
+struct WorkshopQuery: Hashable, Sendable {
   let text: String
   let kind: WorkshopKind
   let sort: WorkshopSort
@@ -21,21 +21,15 @@ struct WorkshopQuery: Equatable, Sendable {
   var itemID: String? { source == .browse ? WorkshopLink.itemID(in: text) : nil }
 }
 
-struct WorkshopRequest: Equatable, Sendable {
+struct WorkshopRequest: Hashable, Sendable {
   let query: WorkshopQuery
   let page: Int
-}
-
-/// Prerequisites are resolved in this order; a request reports the first one it still needs.
-enum WorkshopDownloadStage: String, Sendable {
-  case setup, account, resources, ready
 }
 
 /// A retained download intent. One click keeps the wallpaper the user asked for while
 /// the runtime, the Steam account, and shared scene assets are resolved in turn.
 struct WorkshopDownloadRequest: Identifiable, Codable, Sendable {
-  /// Workshop item id, `WorkshopStore.sceneAssetsRequestID` for the shared assets download, or
-  /// `WorkshopStore.signInRequestID` for a sign-in that downloads nothing.
+  /// Workshop item id, or `WorkshopStore.sceneAssetsRequestID` for the shared assets download.
   let id: String
   let item: WorkshopItem?
   var account: String
@@ -80,20 +74,33 @@ final class WorkshopStore {
   var excludedTags: [String] = WorkshopStore.defaultExcludedTags
   /// Wallpaper Engine's own defaults: the sidebar lists every Type, Age rating, Resolution and
   /// Genre tag as a checkbox and unchecking one excludes it. Out of the box only Everyone is
-  /// rated in, genre-less items are hidden, and Application / Asset are never offered.
+  /// rated in, genre-less items are hidden, and Application / Asset start excluded.
   static let defaultExcludedTags = ["Application", "Asset", "Questionable", "Mature", "Unspecified"]
   var selectedItem: WorkshopItem?
   /// The order Steam lists the account's favorites in.
   var favoritesOrder: WorkshopFavoritesOrder = .dateFavorited
-  /// Where the next search looks. Opening an author or a collection remembers the source it
-  /// was opened from, so Back returns to it.
+  /// Where the next search looks. Opening an author or a collection keeps the list it was
+  /// opened from as it was left, so Back can show it again.
   var source: WorkshopSource = .browse
-  private(set) var sourceHistory: [WorkshopSource] = []
+  /// The lists Back returns through, nearest last, with their pages while those are kept.
+  private var history: [BrowsingState] = []
+  /// The sources Back returns through, nearest last.
+  var sourceHistory: [WorkshopSource] { history.map(\.query.source) }
+  /// How many lists Back can return through. Beyond it the oldest is let go, so a long chain of
+  /// authors and collections does not hold every page it read.
+  static let maxHistory = 10
   /// The shown source's own name when it has one Steam gave, such as an author's.
   private(set) var sourceTitle: String?
   /// The Steam Community session subscriptions are read with. `webSessions` keeps it between
   /// launches; it ends on Sign Out, or when Steam refuses to renew it.
-  private(set) var steamWebSession: SteamWebSession?
+  private(set) var steamWebSession: SteamWebSession? {
+    // Steam lists nearly every source differently for each account, so the pages Back keeps were
+    // read for an account that is no longer the one signed in: Back reads those lists again.
+    didSet {
+      guard steamWebSession?.steamID != oldValue?.steamID else { return }
+      for index in history.indices { history[index].kept = nil }
+    }
+  }
   /// What the signed-in account subscribes to on Steam, which the Workshop tiles mark: read
   /// by `refreshSubscribedIDs`, then kept by what `setSubscribed` changed. Empty signed out.
   private(set) var subscribedIDs: Set<String> = []
@@ -113,6 +120,10 @@ final class WorkshopStore {
   @ObservationIgnored private var editsDuringReads: [(id: String, subscribed: Bool)] = []
   /// The renewal in flight, which every reader of an expired session waits for.
   @ObservationIgnored private var webSessionRenewal: Task<SteamWebSession, Error>?
+  /// The persona-name fetch in flight and the session cookie it was attempted for, so a missing
+  /// or unreachable profile never retries in a loop for the same sign-in.
+  @ObservationIgnored private var personaTask: Task<Void, Never>?
+  @ObservationIgnored private var personaAttemptedCookie: String?
   private(set) var isSigningInToSteamWeb = false
   private(set) var sceneAssetsReady: Bool
   /// Where scene wallpapers read the shared assets from. Finding it probes up to four
@@ -150,6 +161,9 @@ final class WorkshopStore {
   var errorMessage: String?
   let downloader: WorkshopDownloadManager
   let steamCMDSetup: SteamCMDSetupStore
+  /// The QR-code sign-in. While it is signed in, downloads use the app's own Steam client
+  /// instead of SteamCMD; nil in tests that never touch the keychain.
+  let nativeSession: SteamNativeSession?
   /// Which installed Workshop wallpapers have updates; an update downloads like any item.
   let updates: WorkshopUpdateStore
   @ObservationIgnored private let service: WorkshopService
@@ -187,7 +201,6 @@ final class WorkshopStore {
   @ObservationIgnored var updateSteamCMD: @MainActor (TimeInterval) async -> Bool = { _ in false }
 
   static let sceneAssetsRequestID = "scene-assets"
-  static let signInRequestID = WorkshopDownloadManager.signInID
 
   var hasDownloadActivity: Bool { !downloader.downloads.isEmpty || !downloadRequests.isEmpty }
   var selectedDownload: WorkshopDownload? {
@@ -216,7 +229,7 @@ final class WorkshopStore {
   convenience init(service: WorkshopService = WorkshopService()) {
     self.init(
       service: service, downloader: WorkshopDownloadManager(), storageDirectory: ClientPaths.storageURL,
-      webSessions: KeychainSteamWebSessionStore())
+      webSessions: KeychainSteamWebSessionStore(), nativeSession: SteamNativeSession())
   }
 
   /// `storageDirectory` holds the partial downloads, beside the library (`ClientPaths.storageURL`);
@@ -230,10 +243,12 @@ final class WorkshopStore {
     sceneAssetsLocation: @escaping @MainActor () -> URL = { ClientPaths.assetsURL },
     sceneAssetsAvailable: @escaping @MainActor (URL) -> Bool = { ClientPaths.hasSceneAssets(at: $0) },
     webSessions: (any SteamWebSessionStoring)? = nil,
+    nativeSession: SteamNativeSession? = nil,
     now: @escaping @MainActor () -> Date = Date.init
   ) {
     self.service = service
     self.webSessions = webSessions
+    self.nativeSession = nativeSession
     self.now = now
     requestFile = supportDirectory.appendingPathComponent("Downloads/workshop-requests.json")
     self.downloader = downloader
@@ -254,7 +269,9 @@ final class WorkshopStore {
     if let data = try? Data(contentsOf: requestFile),
       let saved = try? JSONDecoder().decode([WorkshopDownloadRequest].self, from: data)
     {
-      downloadRequests = saved.filter { $0.id != Self.signInRequestID }.map {
+      // Only the shared assets are requested without an item; any other item-less request has
+      // nothing to download and must not be taken for them.
+      downloadRequests = saved.filter { $0.item != nil || $0.id == Self.sceneAssetsRequestID }.map {
         var request = $0
         request.isPaused = true
         return request
@@ -265,6 +282,20 @@ final class WorkshopStore {
     restoreBrowseFilters()
     updateSteamCMD = { [steamCMDSetup] in await steamCMDSetup.updateIfOutdated(within: $0) }
     downloader.onUnexplainedSignInFailure = { [weak self] job in self?.checkSteamCMD(after: job) }
+    nativeSession?.onChange = { [weak self] in self?.steamQRSignInChanged() }
+  }
+
+  /// A QR sign-in takes the place of the account form, so requests the queue refused for the
+  /// account they named may go again: the prerequisite observer starts them. One the queue
+  /// refuses once more stays refused, so nothing retries in a loop.
+  private func steamQRSignInChanged() {
+    guard nativeSession?.isSignedIn == true else { return }
+    var changed = false
+    for index in downloadRequests.indices where downloadRequests[index].refused {
+      downloadRequests[index].refused = false
+      changed = true
+    }
+    if changed { persistDownloadRequests() }
   }
 
   func showDownload(_ job: WorkshopDownload) {
@@ -352,23 +383,6 @@ final class WorkshopStore {
     requestDownload(item: item, rememberSession: rememberSession, bridge: bridge)
   }
 
-  /// Signs in to Steam without downloading anything, so the account and its saved sign-in are in
-  /// place before the first download. Rides the same ladder as a download: SteamCMD must be set
-  /// up first, and a running sign-in is shown rather than started twice.
-  func requestSignIn(account: String, rememberSession: Bool, bridge: BridgeStore) {
-    startDownloadLifecycle(bridge: bridge)
-    if let job = downloader.signIn, job.isPending {
-      showDownload(job)
-      return
-    }
-    username = account
-    resolve(
-      WorkshopDownloadRequest(
-        id: Self.signInRequestID, item: nil, account: account,
-        rememberSession: rememberSession, includesResources: true),
-      bridge: bridge)
-  }
-
   /// Supplies the account and the consent a retained request is waiting on, then resumes it.
   /// Returns `false` when the id names neither a retained request nor a known Workshop item.
   @discardableResult
@@ -378,7 +392,7 @@ final class WorkshopStore {
   ) -> Bool {
     startDownloadLifecycle(bridge: bridge)
     let existing = downloadRequests.first { $0.id == id }
-    let itemless = id == Self.sceneAssetsRequestID || id == Self.signInRequestID
+    let itemless = id == Self.sceneAssetsRequestID
     let item = itemless ? nil : existing?.item ?? workshopItem(id: id)
     guard itemless || item != nil else { return false }
     username = account
@@ -389,6 +403,23 @@ final class WorkshopStore {
         includesResources: existing?.includesResources == true || includeResources),
       bridge: bridge)
     return true
+  }
+
+  /// A failed SteamCMD sign-in returns to the account choice instead of immediately starting
+  /// the same sign-in again. A QR session acquired since the failure can serve the retry directly.
+  func retryDownload(_ job: WorkshopDownload, rememberSession: Bool, bridge: BridgeStore) {
+    guard !job.isPending else { return }
+    let request = WorkshopDownloadRequest(
+      id: job.id, item: job.item, account: job.account,
+      rememberSession: rememberSession, includesResources: false, refused: true)
+    if job.steamCMD?.canRetryAuthentication == true, nativeEngine(for: request) == nil {
+      startDownloadLifecycle(bridge: bridge)
+      resolve(request, bridge: bridge)
+    } else {
+      continueDownload(
+        id: job.id, account: job.account, rememberSession: rememberSession,
+        includeResources: false, bridge: bridge)
+    }
   }
 
   func removeDownloadRequest(id: String) {
@@ -405,11 +436,17 @@ final class WorkshopStore {
     if let job = downloader.downloads.first(where: { $0.id == id }) { downloader.cancel(job) }
   }
 
+  /// Cancels every waiting download without disturbing active transfers, dropping their apply intents.
+  func cancelQueuedDownloads() {
+    for id in downloader.cancelQueued() { dropApplyChoice(id) }
+  }
+
   /// "Change account" stops exactly this job and keeps its wallpaper as an intent with no
   /// account, so nothing signs in again under the name the user rejected. Consent already
   /// given for shared assets is preserved; other queued jobs are untouched.
   func changeDownloadAccount(id: String) async {
-    guard let job = downloader.downloads.first(where: { $0.id == id }) else { return }
+    // Only SteamCMD takes an account per job; the QR sign-in's account changes in Settings.
+    guard let job = downloader.downloads.first(where: { $0.id == id }), job.steamCMD != nil else { return }
     let item = job.item
     let rememberSession = downloader.rememberSessionWhileRunning ?? true
     downloader.cancel(job)
@@ -438,6 +475,8 @@ final class WorkshopStore {
       _ = sceneAssetsReady
       _ = username
       _ = downloader.savedAccount
+      // A QR sign-in made anywhere (Settings, the dialog) lets waiting requests go.
+      _ = nativeSession?.isSignedIn
       _ = downloader.isRunning
       _ = downloadRequests
     } onChange: { [weak self] in
@@ -466,12 +505,12 @@ final class WorkshopStore {
   }
 
   func stage(for request: WorkshopDownloadRequest) -> WorkshopDownloadStage {
-    if steamCMDSetup.isBusy || steamCMDSetup.selectedRuntime == nil { return .setup }
-    if request.refused || Self.normalizedAccount(request.account).isEmpty { return .account }
-    // A sign-in downloads nothing, so shared resources never come into it.
-    if request.id == Self.signInRequestID { return .ready }
-    if !request.includesResources, needsResources(request) { return .resources }
-    return .ready
+    let facts = WorkshopDownloadStage.Facts(
+      signedInWithQR: nativeEngine(for: request) != nil, refused: request.refused,
+      hasAccount: !Self.normalizedAccount(request.account).isEmpty, includesResources: request.includesResources)
+    return WorkshopDownloadStage.classify(
+      facts, needsSetup: { steamCMDSetup.isBusy || steamCMDSetup.selectedRuntime == nil },
+      needsResources: { needsResources(request) })
   }
 
   /// Resolves an item id against browsing results, the retained selection, retained requests,
@@ -514,9 +553,8 @@ final class WorkshopStore {
   @discardableResult
   private func persistDownloadRequests() -> Bool {
     do {
-      let requests = downloadRequests.filter { $0.id != Self.signInRequestID }
       try FileManager.default.createDirectory(at: requestFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try JSONEncoder().encode(requests).write(to: requestFile, options: .atomic)
+      try JSONEncoder().encode(downloadRequests).write(to: requestFile, options: .atomic)
       downloadPersistenceError = nil
       return true
     } catch {
@@ -551,12 +589,20 @@ final class WorkshopStore {
     return persistDownloadRequests()
   }
 
+  /// The QR sign-in that serves `request`, when there is one.
+  private func nativeEngine(for request: WorkshopDownloadRequest) -> SteamNativeSession? {
+    guard let nativeSession, nativeSession.isSignedIn else { return nil }
+    return nativeSession
+  }
+
   private func resolve(_ request: WorkshopDownloadRequest, bridge: BridgeStore) {
+    let native = nativeEngine(for: request)
     // Downloads never let SteamCMD update itself, and Steam stops accepting a client that falls
     // behind, so a daily check against Valve's newest comes first. The request waits for it as
     // for setup, and the prerequisite observer resumes it once the check is over.
-    steamCMDSetup.startUpdateCheck()
-    guard stage(for: request) == .ready, let runtime = steamCMDSetup.selectedRuntime else {
+    if native == nil { steamCMDSetup.startUpdateCheck() }
+    let runtime = steamCMDSetup.selectedRuntime
+    guard stage(for: request) == .ready, native != nil || runtime != nil else {
       let previous = downloadRequests
       if upsert(request) {
         downloader.transferPausedToRequest(id: request.id)
@@ -566,30 +612,28 @@ final class WorkshopStore {
       }
       return
     }
-    if request.id == Self.signInRequestID {
-      downloader.signIn(
-        username: request.account, executable: runtime.executableURL,
-        // A sign-in fetches nothing, so it stays beside the saved sign-in, not the library.
-        root: ClientPaths.supportURL,
-        rememberSession: request.rememberSession)
-    } else if let item = request.item {
+    if let item = request.item {
       // Shared assets are queued first and only once: other scenes ride the same job.
       if needsSharedAssets(item), !sharedAssetsPending {
-        installAssets(request, runtime: runtime)
+        installAssets(request, runtime: runtime, native: native)
       }
       // A wallpaper already in the library is being updated: its new files replace the old,
       // and a display showing it loads them again.
       let replacing = bridge.librarySnapshot.wallpapers.contains { $0.id == item.id }
-      downloader.start(
-        item: item, username: request.account, executable: runtime.executableURL,
-        library: ClientPaths.libraryURL, rememberSession: request.rememberSession
-      ) { [weak self] in
+      let imported: @MainActor () async throws -> Void = { [weak self] in
         try await self?.finishInstall(item: item, replacing: replacing, bridge: bridge)
       }
+      if let native {
+        downloader.startNative(item: item, session: native, library: ClientPaths.libraryURL, onImported: imported)
+      } else if let runtime {
+        downloader.start(
+          item: item, username: request.account, executable: runtime.executableURL,
+          library: ClientPaths.libraryURL, rememberSession: request.rememberSession, onImported: imported)
+      }
     } else {
-      installAssets(request, runtime: runtime)
+      installAssets(request, runtime: runtime, native: native)
     }
-    let started = request.id == Self.signInRequestID ? downloader.signIn : downloader.download(for: request.item?.id)
+    let started = downloader.download(for: request.item?.id)
     if let job = started, job.isPending {
       // Persist the started job before deleting its retained intent so a crash cannot lose both.
       downloadRequests.removeAll { $0.id == request.id }
@@ -638,16 +682,26 @@ final class WorkshopStore {
     }
   }
 
-  private func installAssets(_ request: WorkshopDownloadRequest, runtime: SteamCMDRuntime) {
+  private func installAssets(_ request: WorkshopDownloadRequest, runtime: SteamCMDRuntime?, native: SteamNativeSession?) {
     let destination = ClientPaths.managedAssetsURL
-    downloader.installAssets(
-      username: request.account, executable: runtime.executableURL,
-      destination: destination, rememberSession: request.rememberSession
-    ) {
+    let installed: @MainActor () throws -> Void = {
       try ClientPaths.configureAssetsFolder(at: destination)
       self.refreshSceneAssetsReadiness()
       if let bridge = self.downloadBridge { self.settleApplyIntentsAwaitingAssets(bridge: bridge) }
     }
+    if let native {
+      downloader.installAssetsNative(session: native, destination: destination, onInstalled: installed)
+    } else if let runtime {
+      downloader.installAssets(
+        username: request.account, executable: runtime.executableURL,
+        destination: destination, rememberSession: request.rememberSession, onInstalled: installed)
+    }
+  }
+
+  /// Takes back the QR sign-in saved by an earlier launch. The keychain is read off the main thread.
+  func restoreSteamQRSignIn() {
+    guard let nativeSession else { return }
+    Task { await nativeSession.restore() }
   }
 
   /// What follows a Workshop item arriving in the library: record it, rescan, load a replaced
@@ -655,6 +709,7 @@ final class WorkshopStore {
   func finishInstall(item: WorkshopItem, replacing: Bool, bridge: BridgeStore) async throws {
     // The files are already in the library, so the install counts even if the refresh fails.
     updates.recordInstalled(item.id)
+    updates.rememberDetails(item)
     if !replacing { bridge.supportPrompt?.recordDownload(wallpaperID: item.id) }
     do {
       try await bridge.refreshLibraryAsync()
@@ -671,6 +726,7 @@ final class WorkshopStore {
         AppLog.warn("Workshop item \(item.id) was updated but could not be reloaded: \(error.localizedDescription)")
       }
     }
+    bridge.scheduleCompatibilityPrecheck(wallpaperIDs: [item.id])
     scheduleApplyOnArrival(item, bridge: bridge)
   }
 
@@ -778,20 +834,18 @@ final class WorkshopStore {
   @ObservationIgnored private var generation = UUID()
   private(set) var committedQuery: WorkshopQuery?
   private(set) var failedRequest: WorkshopRequest?
-  /// Panel pages fetched for `cacheQuery`, keyed by page number, plus fetches still in
-  /// flight, so paging back never touches the network. A search always starts a fresh
-  /// cache, even for the same query.
-  @ObservationIgnored private var cacheQuery: WorkshopQuery?
+  /// The pages read for one query (`PageCache`), so paging back never touches the network, plus
+  /// fetches still in flight: a panel page's keyed by its whole request, a screened Steam page's
+  /// by Steam's page number. A search always starts a fresh cache, even for the same query.
+  @ObservationIgnored private var cache = PageCache()
   @ObservationIgnored private var cacheID = UUID()
-  @ObservationIgnored private var steamPages: [Int: WorkshopPage] = [:]
-  @ObservationIgnored private var steamFetches: [Int: Task<WorkshopPage, Error>] = [:]
-  /// For panel pages filled from several Steam pages: the screened Steam pages, keyed by
-  /// Steam's page number, with their fetches in flight, and where each panel page starts.
-  @ObservationIgnored private var screenedPages: [Int: WorkshopPage] = [:]
+  /// The page asked for last, so `unload()` knows what a load still on its way was for.
+  @ObservationIgnored private var lastRequest: WorkshopRequest?
+  /// What `unload()` left: the page the list was on, read again by `loadIfNeeded()`.
+  @ObservationIgnored private var resumeRequest: WorkshopRequest?
+  @ObservationIgnored private var steamFetches: [WorkshopRequest: Task<WorkshopPage, Error>] = [:]
+  @ObservationIgnored private var collectionFetch: Task<[String], Error>?
   @ObservationIgnored private var screenedFetches: [Int: Task<WorkshopPage, Error>] = [:]
-  @ObservationIgnored private var pageStarts: [Int: SteamPosition] = [1: .start]
-  /// How many collections each filled panel page showed, for the count once the last is reached.
-  @ObservationIgnored private var pageCounts: [Int: Int] = [:]
   /// How many Steam pages a panel page may read before it is shown with what it found, so a
   /// search whose collections are nearly all screened out does not read Steam to its end.
   static let maxSteamPagesPerPage = 10
@@ -817,7 +871,7 @@ final class WorkshopStore {
     switch query.source {
     case .browse, .collections:
       if let id = query.itemID { return WorkshopItem.pageURL(id: id) }
-      let steamPage = Self.fillsPages(query) ? pageStarts[page]?.page ?? page : page
+      let steamPage = Self.fillsPages(query) ? cache.pageStarts[page]?.page ?? page : page
       return WorkshopService.browseURL(
         search: query.text, kind: query.source == .browse ? query.kind : .all, sort: query.sort,
         page: steamPage, tags: query.tags, excludedTags: query.excludedTags,
@@ -860,26 +914,60 @@ final class WorkshopStore {
   }
 
   /// Shows another source from its first page. An author or a collection is opened from what
-  /// is on show, so Back can return there; choosing a list afresh starts a new history.
-  func open(_ next: WorkshopSource) {
+  /// is on show, which Back returns to as it was left, `scrollOffset` being where the panel's
+  /// grid was on it; choosing a list afresh starts a new history.
+  func open(_ next: WorkshopSource, leavingAt scrollOffset: Double = 0) {
     switch next {
     case .creator, .collection:
       let current = committedQuery?.source ?? source
-      if current != next { sourceHistory.append(current) }
+      // While the list opened last has not arrived, what is on show is the list Back already keeps
+      // as it was first left; it is not kept a second time.
+      if current != next, history.last?.query.source != current {
+        // Back returns to what was asked for last: a search still on its way replaces the tiles on
+        // show, so Back reads that search and not the list it was replacing.
+        let asked = cache.query ?? committedQuery ?? draftQuery
+        let isKept = asked == committedQuery && cache.steamPages[page] != nil
+        let kept = isKept ? (page: page, cache: cache) : nil
+        history.append(
+          BrowsingState(query: asked, kept: kept, selectedItem: selectedItem, scrollOffset: scrollOffset))
+        if history.count > Self.maxHistory { history.removeFirst() }
+      }
     case .browse, .collections, .subscriptions, .favorites:
-      sourceHistory = []
+      history = []
     }
     source = next
     selectedItem = nil
     search()
   }
 
-  /// Returns to the source the shown one was opened from, from its first page.
-  func back() {
-    guard let previous = sourceHistory.popLast() else { return }
-    source = previous
-    selectedItem = nil
-    search()
+  /// Returns to the list the shown one was opened from, and answers where the panel's grid was on
+  /// it. A list whose pages are kept comes back at once, without asking Steam: its page, search,
+  /// sort, filters and selection as they were. One whose pages are not (none had arrived, or a
+  /// sign-in or sign-out made them stale) is read again from its first page with its search, and
+  /// answers nil. The search's translation is left as it is, so a translation switch turned off
+  /// meanwhile still holds for the searches that follow.
+  @discardableResult
+  func back() -> Double? {
+    guard let previous = history.popLast() else { return nil }
+    let query = previous.query
+    searchText = query.translation?.original ?? query.text
+    kind = query.kind
+    sort = query.sort
+    tags = query.tags
+    excludedTags = query.excludedTags
+    favoritesOrder = query.favoritesOrder
+    source = query.source
+    guard let kept = previous.kept else {
+      selectedItem = nil
+      search()
+      return nil
+    }
+    persistBrowseFilters()
+    resetCache(for: nil)
+    cache = kept.cache
+    load(WorkshopRequest(query: query, page: kept.page))
+    selectedItem = previous.selectedItem
+    return previous.scrollOffset
   }
 
   /// Takes back the session saved by an earlier launch, once; a sign-in that finished first wins.
@@ -920,9 +1008,12 @@ final class WorkshopStore {
   /// Forgets the Steam Community session, here and on this Mac; Steam's own sign-in window keeps
   /// no cookie either. An account's own list that is loading is stopped, and one on show is
   /// emptied, while another list already loading in its place goes on. Any other list on show
-  /// is read again as anyone sees it.
-  func signOutOfSteamWeb() {
-    forgetSteamWebSession()
+  /// is read again as anyone sees it. Throws, still signed in with the list on show, when the
+  /// keychain keeps the saved session: the next launch would restore it.
+  func signOutOfSteamWeb() throws {
+    // First, so a session the keychain keeps stays signed in here too, list and all.
+    try webSessions?.remove()
+    dropSteamWebSession()
     let loadsPersonal = source.isPersonal
     let reads = committedQuery != nil || isLoading
     if loadsPersonal { cancelSearch() }
@@ -959,22 +1050,70 @@ final class WorkshopStore {
       guard let session = try await currentSteamWebSession() else { return nil }
       used = session
       let start = editsDuringReads.count
-      let ids = try await service.subscribedIDs(account: session)
+      let result = try await service.subscribedIDsAndName(account: session)
+      rememberSteamWebPersonaName(result.name, for: session)
       // A sign-out or another sign-in while Steam answered keeps what that set; a subscribe
       // or unsubscribe made meanwhile is laid over what Steam sent.
-      if steamWebSession == session {
-        var marked = Set(ids)
+      if steamWebSession?.hasSameCredentials(as: session) == true {
+        var marked = Set(result.ids)
         for edit in editsDuringReads[start...] {
           if edit.subscribed { marked.insert(edit.id) } else { marked.remove(edit.id) }
         }
         subscribedIDs = marked
         subscriptionsReadFor = session.steamID
       }
-      return session
+      return steamWebSession?.hasSameCredentials(as: session) == true ? steamWebSession : session
     } catch is SteamSignInRequired {
       forgetSteamWebSession(endedWith: used)
       throw SteamSignInRequired()
     }
+  }
+
+  /// Caches the signed-in account's Steam Community display name on the current session (and in
+  /// the keychain) when it matches the session still held and carries a new non-empty name.
+  func rememberSteamWebPersonaName(_ name: String?, for session: SteamWebSession) {
+    guard let cleaned = SteamWebSession.normalizedPersonaName(name),
+      let current = steamWebSession, current.hasSameCredentials(as: session),
+      current.personaName != cleaned
+    else { return }
+    let updated = current.withPersonaName(cleaned)
+    steamWebSession = updated
+    persist(updated)
+  }
+
+  /// Fetches the signed-in Steam Community account's persona name when not yet cached, at most
+  /// once per session cookie. Transient network errors leave the session intact and fall back
+  /// cleanly; an ended session is forgotten as anywhere else.
+  func refreshSteamWebPersonaName() async {
+    guard let current = steamWebSession, current.personaName == nil,
+      personaAttemptedCookie != current.cookie
+    else { return }
+    if let existing = personaTask {
+      await existing.value
+      return
+    }
+    personaAttemptedCookie = current.cookie
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      var used: SteamWebSession?
+      do {
+        guard let session = try await self.currentSteamWebSession(),
+          session.personaName == nil
+        else { return }
+        used = session
+        let name = try await self.service.fetchPersonaName(account: session)
+        self.rememberSteamWebPersonaName(name, for: session)
+      } catch is SteamSignInRequired {
+        self.forgetSteamWebSession(endedWith: used)
+      } catch is CancellationError {
+        if self.personaAttemptedCookie == current.cookie { self.personaAttemptedCookie = nil }
+      } catch {
+        AppLog.debug("Steam web persona name unavailable: \(error.localizedDescription)")
+      }
+    }
+    personaTask = task
+    await task.value
+    if personaTask == task { personaTask = nil }
   }
 
   /// Subscribes the signed-in account to an item on Steam, or unsubscribes it, and marks what
@@ -988,6 +1127,10 @@ final class WorkshopStore {
       if steamWebSession?.steamID == session.steamID {
         if subscribed { subscribedIDs.insert(itemID) } else { subscribedIDs.remove(itemID) }
         if subscriptionReads > 0 { editsDuringReads.append((itemID, subscribed)) }
+        // The subscriptions Back keeps no longer list what the account subscribes to: Back reads them again.
+        for index in history.indices where history[index].query.source == .subscriptions {
+          history[index].kept = nil
+        }
       }
     } catch is SteamSignInRequired {
       forgetSteamWebSession(endedWith: used)
@@ -995,10 +1138,10 @@ final class WorkshopStore {
     }
   }
 
-  /// The newest comments on `item` from Steam's public thread; no sign-in is needed.
-  func comments(for item: WorkshopItem) async throws -> WorkshopComments {
+  /// Comments on `item` starting at `start` from Steam's public thread; no sign-in is needed.
+  func comments(for item: WorkshopItem, start: Int = 0, count: Int = 10) async throws -> WorkshopComments {
     guard let creator = item.creatorID else { return WorkshopComments(total: 0, comments: []) }
-    return try await service.comments(itemID: item.id, creatorID: creator)
+    return try await service.comments(itemID: item.id, creatorID: creator, start: start, count: count)
   }
 
   /// The ids of subscribed wallpapers not in `installed`, asking Steam for every page of
@@ -1008,13 +1151,38 @@ final class WorkshopStore {
     do {
       guard let session = try await currentSteamWebSession() else { throw SteamSignInRequired() }
       used = session
-      let ids = try await service.subscribedIDs(account: session).filter { !installed.contains($0) }
+      let result = try await service.subscribedIDsAndName(account: session)
+      rememberSteamWebPersonaName(result.name, for: session)
+      let ids = result.ids.filter { !installed.contains($0) }
       return try await service.details(ids: ids).filter { $0.collectionSize == nil }
     } catch is SteamSignInRequired {
       // Only the session Steam refused: a sign-in made while it answered stays.
       forgetSteamWebSession(endedWith: used)
       throw SteamSignInRequired()
     }
+  }
+
+  /// The favorite wallpapers not in `installed`, asking Steam for every page of favorites.
+  /// Throws `SteamSignInRequired` when the session has ended.
+  func missingFavorites(installed: Set<String>) async throws -> [WorkshopItem] {
+    var used: SteamWebSession?
+    do {
+      guard let session = try await currentSteamWebSession() else { throw SteamSignInRequired() }
+      used = session
+      let result = try await service.favoriteIDsAndName(account: session, order: favoritesOrder)
+      rememberSteamWebPersonaName(result.name, for: session)
+      let ids = result.ids.filter { !installed.contains($0) }
+      return try await service.details(ids: ids).filter { $0.collectionSize == nil }
+    } catch is SteamSignInRequired {
+      forgetSteamWebSession(endedWith: used)
+      throw SteamSignInRequired()
+    }
+  }
+
+  /// The wallpapers in collection `id` not in `installed`, in the collection's own order.
+  func missingCollectionItems(id: String, installed: Set<String>) async throws -> [WorkshopItem] {
+    let ids = try await service.collectionItemIDs(id: id).filter { !installed.contains($0) }
+    return try await service.details(ids: ids).filter { $0.collectionSize == nil }
   }
 
   /// The session to read with: the one held, renewed first when its cookie has run out. Readers
@@ -1031,9 +1199,10 @@ final class WorkshopStore {
       if webSessionRenewal == renewal {
         webSessionRenewal = nil
         // A sign-out or another sign-in while Steam answered keeps what it set.
-        if steamWebSession == session {
-          steamWebSession = renewed
-          persist(renewed)
+        if let current = steamWebSession, current.hasSameCredentials(as: session) {
+          let merged = current.personaName.map(renewed.withPersonaName) ?? renewed
+          steamWebSession = merged
+          persist(merged)
         }
       }
       return steamWebSession
@@ -1062,22 +1231,32 @@ final class WorkshopStore {
     try? webSessions?.save(session)
   }
 
-  /// Drops the session, and the saved one with it.
   /// Forgets `session` once Steam has ended it, unless another sign-in has replaced it since;
   /// nil (no request had a session yet) forgets the current one.
   private func forgetSteamWebSession(endedWith session: SteamWebSession?) {
-    guard session == nil || steamWebSession == session else { return }
+    guard session == nil || steamWebSession?.hasSameCredentials(as: session) == true else { return }
     forgetSteamWebSession()
   }
 
+  /// Drops the session Steam ended, and the saved one with it.
   private func forgetSteamWebSession() {
+    dropSteamWebSession()
+    if committedQuery?.source.isPersonal == true { clearResults() }
+    // Steam ended it, so a saved copy the keychain keeps signs no one in; the store logs why.
+    try? webSessions?.remove()
+  }
+
+  /// Drops the session here; the saved one is the caller's.
+  private func dropSteamWebSession() {
     webSessionRestore?.cancel()
     webSessionRenewal?.cancel()
     webSessionRenewal = nil
+    personaTask?.cancel()
+    personaTask = nil
+    personaAttemptedCookie = nil
     steamWebSession = nil
     subscribedIDs = []
     subscriptionsReadFor = nil
-    webSessions?.remove()
   }
 
   func loadPage(_ page: Int) {
@@ -1095,41 +1274,84 @@ final class WorkshopStore {
   private func resetCache(for query: WorkshopQuery?) {
     for task in steamFetches.values { task.cancel() }
     for task in screenedFetches.values { task.cancel() }
+    collectionFetch?.cancel()
+    collectionFetch = nil
     steamFetches = [:]
     screenedFetches = [:]
     cacheID = UUID()
-    if let query {
-      steamPages = [:]
-      screenedPages = [:]
-      pageStarts = [1: .start]
-      pageCounts = [:]
-      cacheQuery = query
+    if let query { cache = PageCache(query: query) }
+  }
+
+  /// Pages of the same collection share the ordered IDs, including while Steam is answering.
+  private func collectionIDs(_ id: String) async throws -> [String] {
+    try Task.checkCancellation()
+    if let ids = cache.collectionIDs { return ids }
+    if let collectionFetch { return try await collectionFetch.value }
+    let cacheID = cacheID
+    let fetch = Task {
+      defer { if self.cacheID == cacheID { collectionFetch = nil } }
+      try Task.checkCancellation()
+      let ids = try await service.collectionItemIDs(id: id)
+      try Task.checkCancellation()
+      cache.collectionIDs = ids
+      return ids
+    }
+    collectionFetch = fetch
+    return try await fetch.value
+  }
+
+  /// One Steam page of `query`. When Steam refuses the held session on a public list, the ended
+  /// session is forgotten and the page is read as anyone instead of failing.
+  private func readPage(
+    _ number: Int, query: WorkshopQuery, pendingMembership: Task<[String], Error>? = nil
+  ) async throws -> WorkshopPage {
+    let account = try await readingSession(for: query)
+    // Replaced while a saved sign-in or a renewal was awaited: Steam is not asked at all.
+    try Task.checkCancellation()
+    let members: @Sendable (String) async throws -> [String] = { id in
+      if let pendingMembership { return try await pendingMembership.value }
+      return try await self.collectionIDs(id)
+    }
+    do {
+      let page = try await service.page(for: query, page: number, account: account, collectionIDs: members)
+      if let account { rememberSteamWebPersonaName(page.accountName, for: account) }
+      return page
+    } catch is SteamSignInRequired where !query.source.isPersonal && account != nil {
+      forgetSteamWebSession(endedWith: account)
+      try Task.checkCancellation()
+      return try await service.page(for: query, page: number, account: nil, collectionIDs: members)
     }
   }
 
-  /// Starts, or joins, the fetch of one panel page for the current cache.
-  private func fetchSteamPage(_ number: Int, query: WorkshopQuery) -> Task<WorkshopPage, Error> {
-    if let task = steamFetches[number] { return task }
-    let cacheID = cacheID
-    let service = service
-    let task = Task { [weak self] in
-      defer { if let self, self.cacheID == cacheID { self.steamFetches[number] = nil } }
+  /// Starts, or joins, the fetch of one panel page for the cache that asks, `cacheID`, which the
+  /// caller takes when the page is asked for. A cache replaced since gets nothing, so a request
+  /// made for an earlier search never reaches Steam or fills the new cache; and a fetch is only
+  /// joined by the same request, never by another query's page of the same number.
+  private func fetchSteamPage(_ request: WorkshopRequest, cacheID: UUID) -> Task<WorkshopPage, Error> {
+    guard cacheID == self.cacheID else { return Task { throw CancellationError() } }
+    if let task = steamFetches[request] { return task }
+    let (number, query) = (request.page, request.query)
+    // A page requested during a membership read shares its outcome even if Steam answers
+    // before this page gets a turn to run. A retry requested after failure gets a fresh read.
+    let task = Task { [weak self, pendingMembership = collectionFetch] in
+      defer { if let self, self.cacheID == cacheID { self.steamFetches[request] = nil } }
+      guard let self else { throw CancellationError() }
+      try Task.checkCancellation()
       let result: WorkshopPage
-      if Self.fillsPages(query), let self {
+      if Self.fillsPages(query) {
         result = try await self.filledPage(number, query: query, cacheID: cacheID)
       } else {
-        let account = try await self?.readingSession(for: query)
-        result = try await service.page(for: query, page: number, account: account)
+        result = try await self.readPage(number, query: query, pendingMembership: pendingMembership)
       }
       try Task.checkCancellation()
       // Only the cache that asked keeps the page; a superseded fetch is simply dropped.
-      if let self, self.cacheID == cacheID {
-        self.steamPages[number] = result
+      if self.cacheID == cacheID {
+        self.cache.steamPages[number] = result
         self.onPreviewsAvailable?(result.items.compactMap(\.previewURL))
       }
       return result
     }
-    steamFetches[number] = task
+    steamFetches[request] = task
     return task
   }
 
@@ -1145,7 +1367,7 @@ final class WorkshopStore {
   /// A page jumped to before the one ahead of it was shown starts where the pages read so far
   /// suggest; that start, the page count and the result count are estimates.
   private func filledPage(_ number: Int, query: WorkshopQuery, cacheID: UUID) async throws -> WorkshopPage {
-    let start = pageStarts[number] ?? estimatedStart(of: number)
+    let start = cache.pageStarts[number] ?? estimatedStart(of: number)
     var position: SteamPosition? = start
     var items: [WorkshopItem] = []
     var steamPageCount = 1
@@ -1155,7 +1377,7 @@ final class WorkshopStore {
       // A search, refresh or another list replaced this cache: read no more of Steam for it.
       guard self.cacheID == cacheID, !Task.isCancelled else { throw CancellationError() }
       // The next Steam page is likely needed too; asking for it now overlaps the two fetches.
-      if let known = screenedPages.values.first?.totalPages, current.page < min(Self.maxPages, known) {
+      if let known = cache.screenedPages.values.first?.totalPages, current.page < min(Self.maxPages, known) {
         _ = fetchScreenedPage(current.page + 1, query: query, cacheID: cacheID)
       }
       let steam = try await fetchScreenedPage(current.page, query: query, cacheID: cacheID).value
@@ -1172,14 +1394,14 @@ final class WorkshopStore {
       }
     }
     guard self.cacheID == cacheID else { throw CancellationError() }
-    if pageStarts[number] == nil { pageStarts[number] = start }
-    pageCounts[number] = items.count
+    if cache.pageStarts[number] == nil { cache.pageStarts[number] = start }
+    cache.pageCounts[number] = items.count
     guard let next = position else {
       // A page cut short by the read limit holds fewer than 30, so count what each one showed.
-      let before = (1..<number).reduce(0) { $0 + (pageCounts[$1] ?? Self.pageSize) }
+      let before = (1..<number).reduce(0) { $0 + (cache.pageCounts[$1] ?? Self.pageSize) }
       return WorkshopPage(items: items, page: number, totalPages: number, totalCount: before + items.count)
     }
-    if pageStarts[number + 1] == nil { pageStarts[number + 1] = next }
+    if cache.pageStarts[number + 1] == nil { cache.pageStarts[number + 1] = next }
     let steamPagesPerPage = max(1, next.progress / Double(number))
     let remaining = Int(((Double(steamPageCount) - next.progress) / steamPagesPerPage).rounded())
     return WorkshopPage(
@@ -1190,11 +1412,11 @@ final class WorkshopStore {
   /// Where a panel page not reached from the one before it most likely starts: on from the
   /// nearest known start before it, at the rate the pages read so far consumed Steam's.
   private func estimatedStart(of number: Int) -> SteamPosition {
-    let before = pageStarts.filter { $0.key < number }.max { $0.key < $1.key } ?? (key: 1, value: .start)
-    let furthest = pageStarts.max { $0.key < $1.key } ?? (key: 1, value: .start)
+    let before = cache.pageStarts.filter { $0.key < number }.max { $0.key < $1.key } ?? (key: 1, value: .start)
+    let furthest = cache.pageStarts.max { $0.key < $1.key } ?? (key: 1, value: .start)
     let rate = furthest.key > 1 ? max(1, furthest.value.progress / Double(furthest.key - 1)) : 1
     let page = Int(before.value.progress + Double(number - before.key) * rate) + 1
-    let last = screenedPages.values.first.map { min(Self.maxPages, max(1, $0.totalPages)) } ?? page
+    let last = cache.screenedPages.values.first.map { min(Self.maxPages, max(1, $0.totalPages)) } ?? page
     return SteamPosition(page: min(page, last), offset: 0)
   }
 
@@ -1202,15 +1424,14 @@ final class WorkshopStore {
   /// asks, `cacheID`. A cache that was replaced gets nothing, so its query never reaches the new one.
   private func fetchScreenedPage(_ number: Int, query: WorkshopQuery, cacheID: UUID) -> Task<WorkshopPage, Error> {
     guard cacheID == self.cacheID else { return Task { throw CancellationError() } }
-    if let page = screenedPages[number] { return Task { page } }
+    if let page = cache.screenedPages[number] { return Task { page } }
     if let task = screenedFetches[number] { return task }
-    let service = service
     let task = Task { [weak self] in
       defer { if let self, self.cacheID == cacheID { self.screenedFetches[number] = nil } }
-      let account = try await self?.readingSession(for: query)
-      let result = try await service.page(for: query, page: number, account: account)
+      guard let self else { throw CancellationError() }
+      let result = try await self.readPage(number, query: query)
       try Task.checkCancellation()
-      if let self, self.cacheID == cacheID { self.screenedPages[number] = result }
+      if self.cacheID == cacheID { self.cache.screenedPages[number] = result }
       return result
     }
     screenedFetches[number] = task
@@ -1219,7 +1440,7 @@ final class WorkshopStore {
 
   /// Steam's own `total_pages` is already clamped to 1,000; clamping again keeps the panel's
   /// page count within that limit whatever a page says, so no page beyond it is ever offered.
-  private func publish(_ result: WorkshopPage, for request: WorkshopRequest) {
+  private func publish(_ result: WorkshopPage, for request: WorkshopRequest, cacheID: UUID) {
     var seen = Set<String>()
     items = result.items.filter { seen.insert($0.id).inserted }
     totalCount = result.totalCount
@@ -1232,32 +1453,38 @@ final class WorkshopStore {
     sourceTitle = result.title
     failedRequest = nil
     // A failed prefetch is simply retried as an ordinary load when the user gets there.
-    if prefetchesNextPage, page < totalPages, steamPages[page + 1] == nil {
-      _ = fetchSteamPage(page + 1, query: request.query)
+    if prefetchesNextPage, page < totalPages, cache.steamPages[page + 1] == nil {
+      _ = fetchSteamPage(WorkshopRequest(query: request.query, page: page + 1), cacheID: cacheID)
     }
   }
 
   private func load(_ request: WorkshopRequest) {
+    lastRequest = request
+    resumeRequest = nil
     searchTask?.cancel()
     // A cache built for another query holds nothing this one can use.
-    if cacheQuery != request.query { resetCache(for: request.query) }
+    if cache.query != request.query { resetCache(for: request.query) }
     let token = UUID()
     generation = token
     errorMessage = nil
+    // The cache this request is made for, taken now: a search that replaces it before the task
+    // below runs makes the request stale, and nothing of it reaches Steam or the new cache.
+    let cacheID = cacheID
     // Paging back to a page already read shows it at once, never as loading.
-    if let cached = steamPages[request.page] {
+    if let cached = cache.steamPages[request.page] {
       isLoading = false
-      publish(cached, for: request)
+      publish(cached, for: request, cacheID: cacheID)
       return
     }
     isLoading = true
+    let fetch = fetchSteamPage(request, cacheID: cacheID)
     searchTask = Task { [weak self] in
       guard let self else { return }
       defer { if self.generation == token { self.isLoading = false } }
       do {
-        let result = try await self.fetchSteamPage(request.page, query: request.query).value
+        let result = try await fetch.value
         guard self.generation == token, !Task.isCancelled else { return }
-        self.publish(result, for: request)
+        self.publish(result, for: request, cacheID: cacheID)
       } catch {
         guard self.generation == token, !Task.isCancelled, !(error is CancellationError) else { return }
         AppLog.warn("Workshop \(request.query.source.key) page \(request.page) failed: \(error.localizedDescription)")
@@ -1281,6 +1508,33 @@ final class WorkshopStore {
     isLoading = false
   }
 
+  /// The panel closed: the search, filters, selection, page and Back's lists stay, but not the
+  /// pages read for them; `loadIfNeeded()` reads the page on show again on the next visit, and
+  /// Back reads its lists again at the page each was left on. Where each panel page starts among
+  /// screened Steam pages stays too, so a page read again holds what it held. A place an earlier
+  /// close left stays until a visit reads it. Prefetching stops with the panel.
+  func unload() {
+    prefetchesNextPage = false
+    onPreviewsAvailable = nil
+    let resume = isLoading
+      ? lastRequest
+      : committedQuery.map { WorkshopRequest(query: $0, page: page) } ?? failedRequest ?? resumeRequest
+    cancelSearch()
+    cache.dropPages()
+    for index in history.indices { history[index].kept?.cache.dropPages() }
+    clearResults()
+    failedRequest = nil
+    errorMessage = nil
+    resumeRequest = resume
+  }
+
+  /// A visit to Discover: shows the list `unload()` left at its page, or starts the first search,
+  /// unless a list is already on show or loading.
+  func loadIfNeeded() {
+    guard !hasLoaded, !isLoading else { return }
+    if let resumeRequest { load(resumeRequest) } else { search() }
+  }
+
 }
 
 /// A place among Steam's screened pages: the page, and how many of the tiles it kept come before.
@@ -1291,4 +1545,40 @@ private struct SteamPosition: Equatable {
 
   /// How many Steam pages lie before this place, a partly read one by the share read.
   var progress: Double { Double(page - 1) + Double(offset) / Double(WorkshopService.pageSize) }
+}
+
+/// The panel pages read for one query, which paging back is served from: what a search starts
+/// afresh, and what Back puts back with the list it returns to.
+private struct PageCache {
+  /// The query the pages were read for; nil before the first search.
+  var query: WorkshopQuery?
+  var collectionIDs: [String]?
+  /// Panel pages, keyed by page number.
+  var steamPages: [Int: WorkshopPage] = [:]
+  /// For panel pages filled from several Steam pages: the screened Steam pages, keyed by
+  /// Steam's page number, and where each panel page starts.
+  var screenedPages: [Int: WorkshopPage] = [:]
+  var pageStarts: [Int: SteamPosition] = [1: .start]
+  /// How many collections each filled panel page showed, for the count once the last is reached.
+  var pageCounts: [Int: Int] = [:]
+
+  /// Lets go of the pages read, keeping the query and where each panel page starts.
+  mutating func dropPages() {
+    collectionIDs = nil
+    steamPages = [:]
+    screenedPages = [:]
+  }
+}
+
+/// A list Discover showed, kept so Back can show it again as it was left.
+private struct BrowsingState {
+  /// What was asked for last: the list on show, or a search on its way to replace it.
+  let query: WorkshopQuery
+  /// The page on show and the pages read for its query, which Back shows without asking Steam.
+  /// Nil when none was on show, or once a sign-in or sign-out made them stale: Back then reads
+  /// the list again from its first page.
+  var kept: (page: Int, cache: PageCache)?
+  let selectedItem: WorkshopItem?
+  /// Where the panel's grid was on the list, in points from its top.
+  let scrollOffset: Double
 }

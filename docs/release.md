@@ -63,9 +63,9 @@ omitted nothing is written, which makes it safe to inspect a planned bump.
 ## Release notes and the changelog
 
 A version's notes are written once, when it is cut, into its
-[`CHANGELOG.md`](../CHANGELOG.md) section. The update manifest carries the newest
-sections, in every language, to the app's update window
-([below](#what-the-in-app-updater-expects)); the release page uses only the English
+[`CHANGELOG.md`](../CHANGELOG.md) section. Sparkle's signed feed carries the current
+section as localized plain text; the compatibility manifest carries the newest sections
+for older apps ([below](#what-the-in-app-updater-expects)). GitHub uses only the English
 notes from the current section. [`scripts/release_notes.py`](../scripts/release_notes.py)
 does both halves; GitHub's auto-generated notes are not used. Once a version's tag
 exists, its section is not extended: the tag's release already published it, so a
@@ -161,8 +161,8 @@ is written, the script opens each language block with its image line:
 - `CHANGELOG.md` on GitHub shows the images from their repository paths.
 - The release page shows the English one from the version's tag on
   `raw.githubusercontent.com`, at the top of the English notes.
-- The app bundles neither the folder nor `CHANGELOG.md`; what its update window shows
-  of a section is in [The update window](features/updates.md#the-update-window).
+- The app bundles `CHANGELOG.md` for About, not the banner images. Sparkle's signed
+  inline release notes omit banners; see [The update window](features/updates.md#the-update-window).
 
 Publishing refuses a banner line that names another version's file, and a banner
 line is not translated prose: a language block holding only a picture is missing its
@@ -226,7 +226,7 @@ feature release, which decides whether it writes highlights. Places in
 the app are named the way the panel labels them, in English and in the zh-Hans
 and ko catalogs' words (`Settings` / `设置` / `설정`); the prompt lists those names,
 so renaming a tab or a Settings section changes the list in
-`scripts/release_notes.py` in the same commit.
+`scripts/lib/notes/model.py` in the same commit.
 
 The prompt lists each commit as `* <short hash> <subject>`, so the model can cite it.
 The model answers with JSON. `summary` is `{"english", "chinese", "korean"}`. Each of
@@ -272,7 +272,7 @@ it to. A `Co-authored-by` trailer counts only with a noreply address. Nobody is
 credited by name or address alone: an address GitHub links to no account, a commit
 it does not know yet (404/422) and every address in a run without the token are
 left out, so a maintainer's new address is never thanked. Any other API failure
-stops the run. `MAINTAINERS` in `scripts/release_notes.py` (`bobbyhuang-dev`,
+stops the run. `MAINTAINERS` in `scripts/lib/notes/contributors.py` (`bobbyhuang-dev`,
 `fzlzjerry` and the `t3code` agent account) and every bot (`[bot]` logins, GitHub's
 `Bot` type) are never thanked; add a new maintainer there. AI co-authors such as
 `noreply@anthropic.com` have no login and drop out on their own. The commit listing
@@ -351,10 +351,10 @@ hand-pushed tag with no section is written once, by the model when `--ai` is
 set, into the working-tree `CHANGELOG.md` before anything is built. English-only
 or malformed source history fails the run instead of being published.
 
-The marker is a contract: the updater shows everything above it and nothing
-below, and About skips the **Full changelog** line. The update window reads the
-manifest's `changelog` field, not that body, and falls back to the body only when the
-field is missing; see [The update window](features/updates.md#the-update-window).
+Keep the marker for older apps: their update window falls back to the body above
+it when the manifest has no localized changelog. Sparkle instead displays the signed
+inline notes; About can read the installed changelog without a network connection.
+See [The update window](features/updates.md#the-update-window).
 
 Writing a section is idempotent — rerunning replaces the section for that
 version instead of duplicating it. `--rebuild-changelog` writes a section for every
@@ -365,13 +365,22 @@ and refuses `--ai`. `CHANGELOG.md` is written with `--apply`, and also when
 `--release-body` has to generate the current section. With `--changelog`, nothing
 is generated unless `--apply` or `--output` is given, so that dry run never calls
 the model; a plain `--ai` run prints the model's section, heading included, and does
-make the request. `scripts/tests/test_release_notes.py` covers classification,
-closing references, rendering and links, the changelog headings, range resolution
-against a throwaway repository, the model path and its commit citations against a
-fake gateway, who is thanked (noreply logins, GitHub's commit record against a fake
-API, maintainers and bots left out) and the thanks line in every language, the publish path and the committed `CHANGELOG.md` itself;
-`scripts/tests/test_update_manifest.py` covers the manifest. Both run as part of
-`python3 scripts/test.py`.
+make the request. The script's parts live in `scripts/lib/notes/`, one module per
+collaborator (git, the model, GitHub, the `CHANGELOG.md` format), and each has its own
+tests: `scripts/tests/test_notes_commits.py` covers classification and range resolution
+against a throwaway repository, `test_notes_model.py` the prompt's body budget and the
+streamed request and reply against a fake gateway, `test_notes_contributors.py` who is thanked
+(noreply logins, GitHub's commit record against a fake API, maintainers and bots left
+out), `test_notes_languages.py` the thanks line in every language and
+`test_notes_changelog.py` the changelog headings and the language blocks and banners a
+section needs. `scripts/tests/test_release_notes.py` covers what the script itself does:
+closing references, rendering and links, the model path and its commit citations, the
+publish path and the committed `CHANGELOG.md` itself;
+`scripts/tests/test_release_notes_cli.py` runs a copy of the script and `scripts/lib/` as
+a child process in a throwaway repository and covers what each command prints, how it
+exits, what it writes to `CHANGELOG.md` and whether it asks the model, the two commands
+the workflows run among them; `scripts/tests/test_update_manifest.py` covers the
+manifest. All of them run as part of `python3 scripts/test.py`.
 
 ## Hotfix releases
 
@@ -387,6 +396,13 @@ A hotfix branched from 1.8.2 or older builds with that tag's `build.yml` and
 `SIGNING_CERTIFICATE_P12` and `SIGNING_CERTIFICATE_PASSWORD` secrets and is not
 notarized ([build.md](build.md#release-signing)). Keep those two secrets until a
 Developer ID release has shipped.
+
+A hotfix branched before the Sparkle migration keeps its tagged three-asset
+publisher. If a newer Build workflow checks out that legacy source, it does not
+pass Sparkle-only build/package flags or ask for update-signing keys. A tag that
+declares Sparkle without the signing script fails instead of falling back. Once
+a Sparkle release is Latest, branch its hotfixes from that release so Latest
+continues to supply a signed feed.
 
 1. Branch from the newest release tag, named after it:
 
@@ -577,15 +593,17 @@ protection must allow GitHub Actions.
 `workflow_call` only, with a required `tag` input. It is the single place a
 publishable artifact is produced, called by Version for CI-produced tags and by
 Release for hand-pushed ones; [Rehearsal](#rehearsal-rehearsalyml) calls it with
-`rehearsal: true` and a `ref`. `app-icon` ("App icon (macOS 26)") compiles the app
-icon on a `macos-26` runner. `notes` writes the release body once on `ubuntu-latest`.
-`build` ("Build, sign and notarize") then runs twice, on `macos-15` (arm64) and
-`macos-15-intel` (x86_64), the oldest runners that carry Xcode 26, whose Homebrew
-bottles set the published app's minimum macOS. Each has a 150-minute timeout and
-takes the icon only once the app is compiled, so the icon job, about a minute, is
-never what a release waits for. The project builds the runner's own CPU. `publish`
-("Publish the release") runs on `ubuntu-latest` once both builds succeed, and it
-requires both disk images.
+`rehearsal: true` and a `ref`. It runs five jobs. `app-icon` ("App icon (macOS 26)")
+compiles the app icon on a `macos-26` runner. `notes` writes the release body once on
+`ubuntu-latest`. `build` ("Build, sign and notarize") then runs twice, on `macos-15`
+(arm64) and `macos-15-intel` (x86_64), the oldest runners that carry Xcode 26, whose
+Homebrew bottles set the published app's minimum macOS. Each has a 150-minute timeout
+and takes the icon only once the app is compiled, so the icon job, about a minute, is
+never what a release waits for. The project builds the runner's own CPU, so the Intel
+image is not a cross-compile. `publish` ("Publish the release") runs on `ubuntu-latest`
+once both builds succeed, and it requires both disk images. `nix-release` ("Update the
+Nix release pin") runs after publication, also on `ubuntu-latest`, and is skipped
+along with publication during rehearsals.
 
 The test gate is not part of a release. Every change passes `python3 scripts/test.py`
 before it is committed, and on hosted VMs the gate failed 1.5.0 through 1.5.4 only on
@@ -609,21 +627,23 @@ and the notes are the `release-<tag>-notes` artifact, which both builds bundle a
 section. Missing translations or malformed source history fail here, in seconds,
 rather than after the macOS builds. A rehearsal writes no notes.
 
-**`build`** is one job on `macos-15` and `macos-15-intel`. Each:
+**`build`** is one job per architecture, on `macos-15` and `macos-15-intel`. Each:
 
-1. checks out the tag (a rehearsal checks out its `ref` and applies the rehearsed
-   version with `scripts/bump_version.py --spec <version> --apply`, as the bump
-   commit would) and, except in a rehearsal, replaces `CHANGELOG.md` with the notes
-   job's copy;
-2. imports the Developer ID certificate and the notary API key from the signing
+1. checks out the tag with full history (a rehearsal checks out its `ref` and applies
+   the rehearsed version with `scripts/bump_version.py --spec <version> --apply`, as
+   the bump commit would) and, except in a rehearsal, replaces `CHANGELOG.md` with
+   the notes job's copy;
+2. checks the tag, build number and dedicated Sparkle key pair, then imports the Developer ID certificate and the notary API key from the signing
    secrets into a temporary keychain ([build.md](build.md#release-signing)), also
    before anything is built: a missing secret, a certificate that does not import
    (1.9.0's failure, which then came after the whole build) or a key Apple refuses
    fails in about a minute. Xcode signs ad hoc, so the identity changes nothing there;
-3. runs `prepare-build` (below), restoring both caches and reusing the renderer build
-   for every source unchanged since it (`reuse-renderer-build`);
+3. runs `prepare-build` (below), restoring the C++ and renderer caches and reusing the
+   renderer build for every unchanged source (`reuse-renderer-build`). If the checkout
+   supports it, Build also restores a compatible Release compiler snapshot;
 4. runs `python3 scripts/build.py --configuration Release --no-app-icon`, which
-   leaves `AppIcon.icon` out of the Xcode build;
+   leaves `AppIcon.icon` out of the Xcode build. Sparkle releases also pass the
+   **public** key as an explicit Xcode setting; the compiler never sees the private key;
 5. waits until `app-icon` has uploaded `app-icon-<tag>`, which it normally has, looking
    the artifact up by name so a re-run of only this job finds an earlier attempt's,
    and fails if that job ended without one; downloads it and runs
@@ -633,7 +653,7 @@ rather than after the macOS builds. A rehearsal writes no notes.
 6. runs
    `python3 scripts/package.py --configuration Release --require-deployment-target
    --sign-identity "Developer ID Application" --notarize "WallpaperMachine Notary"
-   --notary-keychain <that keychain>`, which fails if a bundled library needs a newer
+   --notary-keychain <that keychain>` (plus `--sparkle-archive` on Sparkle tags), which fails if a bundled library needs a newer
    macOS than the deployment target, and signs with the hardened runtime, notarizes
    and staples the app and then the disk image; a submission Apple refuses fails the
    job with Apple's log. Each submission waits up to 50 minutes, and one Apple has not
@@ -654,10 +674,13 @@ rather than after the macOS builds. A rehearsal writes no notes.
 7. matches the image to the tag and to the runner: `lipo -archs` of the app and the
    extension must be exactly that CPU, and the image must be named
    `WallpaperMachine-<tag without v>-<arch>.dmg` (`arm64` on `macos-15`, `x86_64` on
-   `macos-15-intel`). The checksum is echoed into the job summary;
-8. hands the image, its sidecar and its metadata to `publish` as
-   `release-<tag>-arm64` or `release-<tag>-x86_64` (a rehearsal keeps each image
-   three days as `rehearsal-<tag>-<arch>`, and skips `publish`). The notes and
+   `macos-15-intel`). For Sparkle, packaging has also zipped the verified, stapled app
+   **from inside that image**; the arm64 build checks the archived Info.plist, signs
+   the ZIP and appcast, then verifies both signatures. The checksum is echoed into the
+   job summary;
+8. hands the image, its sidecar, its metadata and, on Sparkle, that ZIP and appcast to
+   `publish` as `release-<tag>-arm64` or `release-<tag>-x86_64` (a rehearsal keeps each
+   image three days as `rehearsal-<tag>-<arch>` and skips `publish`). The notes and
    `CHANGELOG.md` arrive from the notes job.
 
 Step 7 is the guard that the bump actually reached the build:
@@ -680,8 +703,23 @@ output is only the scripts' filtered summary.
    `publish`'s own checkout of the tag lacks a section generated for a hand-pushed tag.
    The manifest's `architectures` is the union of the two images, so an Intel Mac
    is not refused a release that also contains the Apple silicon image;
-4. publishes both images, both sidecars and the manifest with
-   `scripts/publish_release.py`.
+4. publishes both images, both sidecars, the manifest and, on Sparkle, the arm64 ZIP
+   and the signed appcast with `scripts/publish_release.py`. The appcast is verified
+   with only the public key against the tagged build, the DMG's minimum macOS and the
+   localized changelog.
+
+**`nix-release`**
+
+After publication, `scripts/update_nix_release.py` hashes that same image and
+advances `nix/release.json` on `main` through GitHub's Contents API. The Nix
+package reads both its version and fixed-output hash from this pin, so updating
+the flake input picks up newly published releases without a separate version
+source in the recipe. The API update is guarded by the file's blob SHA, retries
+conflicts up to three times, never downgrades a newer version, and refuses to
+replace a published version's hash. Its commit is `chore(nix): track release
+v<version>` without a `release:` line; a `GITHUB_TOKEN` commit does not start
+another workflow. If this job fails, the release is already public: rerun only
+the failed job, which is idempotent, rather than rerunning publication.
 
 **`prepare-build` and the caches.** The composite action selects the newest
 non-beta `/Applications/Xcode_26*.app`, downloads that Xcode's Metal Toolchain when
@@ -714,6 +752,24 @@ past GitHub's 10 GB cache limit, which evicts the `main` entries releases need; 
 2026-11-04 CodeQL's per-push C++ object caches did the same (10.5 GB in 108 entries,
 most of them CodeQL's). A release only restores: [Warm caches](#warm-caches-warm-cachesyml)
 writes the entries it reads, once a day, so they are at most a day behind `main`.
+
+**Release compiler cache.** On macOS 15, Warm caches also builds the optimized app
+without the icon to populate Xcode's content-addressed compiler store. Its snapshot
+key includes the macOS major, CPU architecture, Xcode build, SDK build and a digest
+of the compiler inputs. An exact snapshot needs no new build or upload. Build can
+also restore the most recent snapshot for the same toolchain: Xcode checks the inputs
+of each job, so changing a Swift file can still require a full optimized module compile.
+Changing only the release version or notes doesn't require a new snapshot.
+
+The snapshot contains only the compiler store, never DerivedData, the app, signing
+credentials or a packaged release. The store has a 1 GB limit; Warm caches packs its
+sparse files with macOS tar and skips uploads over 320 MiB compressed. Only Warm caches
+on `main` writes these entries. Release and Rehearsal restore only; a missing or
+unreadable archive, a download segment stuck for two minutes, or an older checkout
+without the cache action takes the usual cold build path. Linking, bundle metadata,
+signing and notarization run as before.
+Compare Cargo and Xcode wall times and the compiler hit/miss counts in the build's
+Actions summary; runner queue time and Apple's notary round trips are separate.
 
 **Reusing the renderer build.** A checkout gives every file the current time, and cargo
 and CMake decide what to rebuild by comparing times, so a restored `Renderer/target`
@@ -822,8 +878,11 @@ upload), so its renderer build is at most a day behind `main` and it rebuilds on
 what changed since. Reading every entry also keeps GitHub from evicting one nobody
 read for seven days. Caches saved on `main` are readable from every ref, including
 the tags Release builds. It publishes nothing. After a change to the caches or to
-`scripts/source_times.py` reaches `main`, run it once by hand, so the next release
-does not rebuild the renderer from an entry without a record.
+`scripts/source_times.py` reaches `main`, run it once by hand. The macOS 15 job
+also checks the Release compiler snapshot: if absent it builds with `--swift-only`
+against the already-built renderer; if present it skips the app build. After changing
+the release path, follow the warm-up with a [Rehearsal](#rehearsal-rehearsalyml) to
+measure the build and verify the signed artifacts before tagging.
 
 ### Supporters (`supporters.yml`)
 
@@ -891,8 +950,9 @@ the `spec` input into the version a release of that branch would get, with
 runs its usual jobs, runners, caches and signing secrets: it applies the version to the
 checkout as the bump commit would, imports the certificate and the notary key, builds,
 adds the icon, signs, notarizes and staples the app and the image, and verifies the
-mounted image. It writes no notes and skips `publish`, and keeps the disk image for three
-days as the run's `rehearsal-<tag>` artifact, to try before releasing. A newer rehearsal
+mounted image. For a Sparkle target it also archives that app, signs the archive and the
+feed, and verifies them. It writes no notes and skips `publish`; it keeps the artifacts
+for three days as `rehearsal-<tag>`, to try before releasing. A newer rehearsal
 of the same branch cancels a running one.
 
 Rehearse before landing a change to the release path (the workflows, `prepare-build`,
@@ -911,88 +971,64 @@ the build; it is not rewritten.
 
 ## What the in-app updater expects
 
-**Settings → About** installs updates from the repository's latest GitHub Release.
-What the app does with one (when it checks, how it avoids the API quota, download,
-verification, replacing the running app, the update window) is in
-[updates](features/updates.md). This section is the publish-side contract: what a
-release has to carry for that to work.
+Every Sparkle release has **five** public assets. The stable `vx.y.z` tag, immutable
+live files and the draft-first, version-ordered promotion described [above](#build-buildyml)
+serve both generations of installed apps.
 
-The update manifest, `WallpaperMachine-update.json`, is an asset of every release.
-`scripts/update_manifest.py` writes it in Build's `publish` job from the tag, the
-notes file that becomes the release body, `CHANGELOG.md` and the image bytes, and
-`scripts/publish_release.py` attaches it. It is the release object in the REST
-API's shape: `tag_name`, `html_url`, `prerelease`, `body` and one asset with
-`name`, `browser_download_url`, `size` and a `sha256:` `digest`, plus one field the
-API does not have. `changelog` (written with `--changelog CHANGELOG.md`) is a string
-holding the newest 20 `## ` version sections of `CHANGELOG.md` verbatim, every
-language included, from the first `## ` heading on, without the file's preamble.
-The script refuses a changelog with no section for the tag. When an update is
-available, the app's update window shows from it each version newer than the
-installed one, in the app's language, and falls back to the release body when the
-field is missing, as in manifests from before it existed
-([The update window](features/updates.md#the-update-window)). The app no longer
-bundles `CHANGELOG.md` or `Resources/ReleaseBanners`. Updates and their results are
-passive entries in the control panel and menu bar; no window opens automatically. The app reads the manifest
-from `https://github.com/WallpaperMachine/WallpaperMachine/releases/latest/download/WallpaperMachine-update.json`,
-which github.com redirects to the file on the release marked Latest. A draft never
-resolves, and `publish_release.py` makes the release public only after the image,
-sidecar and manifest are uploaded. The name is
-`AppUpdateConfiguration.manifestName`; renaming it changes both sides at once. The
-script refuses a tag that is not `vx.y.z`, a repository that is not `owner/name`
-and an image not named as below.
+| Asset | Consumer |
+|---|---|
+| `WallpaperMachine-<x.y.z>-arm64.dmg` | Manual downloads, Homebrew, Nix and the legacy updater |
+| `WallpaperMachine-<x.y.z>-arm64.dmg.sha256` | Verifies the final, stapled DMG bytes |
+| `WallpaperMachine-update.json` | Installed releases that use the legacy GitHub manifest |
+| `WallpaperMachine-<x.y.z>-arm64.zip` | Sparkle installs the same signed, notarized, stapled app as the DMG |
+| `appcast.xml` | Signed Sparkle feed naming that immutable ZIP |
 
-New manifests additionally carry `bundle_identifier`, `minimum_system_version` and
-`architectures`. Packaging reads these from the verified signed app inside the DMG
-and writes `WallpaperMachine-<version>-arm64.dmg.metadata.json`, binding them to the
-image name, version, size and SHA-256. Build transfers this internal file to the
-publish job; `update_manifest.py --metadata <file>` verifies the binding before
-writing the manifest. The metadata sidecar is not a public release asset. CI requires
-it; the optional CLI flag remains available for testing legacy manifests. Older
-clients ignore these additive fields. New clients reject known incompatibility before
-downloading and also verify the actual signed application's target version, macOS
-minimum and architecture before installing, including when reading a legacy manifest.
+**Sparkle.** The Release app requests
+`https://www.wallpapermachine.app/updates/appcast`. Serve the *exact bytes* of
+`https://github.com/MMFoundation/WallpaperMachine/releases/latest/download/appcast.xml`:
+changing even whitespace invalidates the feed signature. The single enclosure is
+`https://github.com/MMFoundation/WallpaperMachine/releases/download/v<x.y.z>/WallpaperMachine-<x.y.z>-arm64.zip`.
+The app can request that same file through the website's
+`/updates/download/v<x.y.z>/WallpaperMachine-<x.y.z>-arm64.zip` route. Neither
+route re-signs or modifies the data. Deploy both website routes before the first
+Sparkle release; the client [transport and fallback](features/updates.md#what-a-check-reads)
+do not use the compatibility manifest.
 
-Before any GitHub mutation, `publish_release.py` verifies exactly the DMG, SHA-256
-sidecar and manifest, including the notes body and compatibility fields. After uploading,
-it checks the draft's asset names, lengths and any GitHub-supplied digests before
-promoting it. Missing or mismatched assets leave the release a draft. The existing
-publish lock, immutable live releases and final Latest comparison are unchanged.
+[`scripts/sparkle_release.py`](../scripts/sparkle_release.py) reads the ZIP's
+`CFBundleShortVersionString`, `CFBundleVersion` and `LSMinimumSystemVersion`
+rather than guessing the floor from the runner. It checks the tag and build
+against `project.yml`, and the bundle's feed, public key and security settings
+against the release policy. The item requires arm64. Its English, Simplified
+Chinese and Korean descriptions come from this tag's changelog; each is signed
+as inline plain text (`sparkle:format="plain-text"`, `xml:lang`). Banners and
+Markdown link destinations are not downloaded in the update window. The pinned
+Sparkle distribution's `sign_update` signs the finished ZIP and then the final XML.
+The publisher independently verifies both Ed25519 signatures using the configured
+**public** key and checks the ZIP length, download URL, versions, minimum OS and notes
+before the first GitHub mutation. It then verifies the uploaded draft's asset names,
+lengths and available GitHub digests before clearing its draft flag. A missing key,
+signature or asset never selects the legacy path.
 
-What a release must satisfy:
+**Older installations.** Keep the existing DMG name, checksum, and the manifest
+schema intact so users can update once through the path their app knows. The
+manifest still has `tag_name`, `html_url`, `prerelease: false`, the English release
+`body`, one DMG `assets` entry with the exact filename, size, GitHub download URL
+and `sha256:` digest, and the newest 20 localized changelog sections. Its
+`bundle_identifier`, `minimum_system_version` and `architectures` come from
+[`scripts/update_manifest.py`](../scripts/update_manifest.py)'s digest-bound
+`WallpaperMachine-<x.y.z>-arm64.dmg.metadata.json` input; that sidecar stays
+internal. The historical `WallpaperMachine/WallpaperMachine` and
+`bobbyhuang-dev/WallpaperMachine` repository names must keep redirecting to
+`MMFoundation/WallpaperMachine`. A copy older than 1.8.0 that refuses Developer
+ID signatures needs the manual DMG ([signing history](build.md#release-signing)).
 
-- the repository is `WallpaperMachine/WallpaperMachine`
-  (`AppUpdateConfiguration.repository`). Builds up to 1.0.0 still ask for
-  `bobbyhuang-dev/WallpaperMachine` and reach it only through GitHub's rename
-  redirect, so never create a repository at that old path;
-- the release is not a draft or prerelease, and its tag is `vx.y.z` (no
-  prerelease suffixes, no `nightly`);
-- the disk image is named exactly `WallpaperMachine-<x.y.z>-arm64.dmg` or
-  `WallpaperMachine-<x.y.z>-x86_64.dmg` (a universal image uses `-universal`) — what
-  `AppUpdateConfiguration.assetName(for:)` returns for the running Mac and what
-  `scripts/package.py` produces (`image_name` in `scripts/lib/dmg.py`). The app
-  selects the image for its own architecture. It never downloads the `.sha256`
-  sidecar, zips, feeds or blockmaps;
-- the manifest's asset carries a `sha256:` digest of the image and a
-  `browser_download_url` on github.com, both derived by `update_manifest.py`; the
-  app refuses an image it cannot verify;
-- releases are signed with the project's Developer ID and notarized
-  ([build.md](build.md#release-signing)): the updater installs only a copy that meets
-  `AppUpdateConfiguration.signingRequirement` (the Developer ID, or the project
-  certificate that signed 1.0.2 through 1.8.2; copies older than 1.8.0 accept only the
-  latter), and keeping the designated requirement is what lets macOS keep the app's
-  privacy permissions;
-- the release body is the English notes above `<!-- release-notes-end -->`
-  ([Release notes and the changelog](#release-notes-and-the-changelog)); the app
-  uses it as a fallback when localized changelog sections are unavailable and
-  ignores the footer after the marker;
-- the manifest's `changelog` starts with the new version's section in the
-  [layout above](#release-notes-and-the-changelog), so an install several versions
-  behind sees every change it is about to receive.
-
-Renaming the image, publishing a prerelease, or attaching only a zip silently
-breaks automatic updates; `Tests/Unit/GitHub/AppUpdateTests.swift` pins this
-behavior, including the exact published image name and an install from a real disk
-image.
+A hotfix tag that predates Sparkle still publishes its original three assets.
+The choice is made from the *tagged source*, not from the signing environment
+or whatever files happened to reach the publisher. This fork publishes one image per
+architecture, `WallpaperMachine-<x.y.z>-arm64.dmg` and `WallpaperMachine-<x.y.z>-x86_64.dmg`,
+so an installation still on the manifest path finds the image its Mac can run. The
+signed appcast describes the arm64 ZIP only
+([updates](features/updates.md#downloading)), so an Intel build is updated by hand.
 
 ## Homebrew
 
@@ -1062,15 +1098,17 @@ carries `CHANGELOG.md` as it is at the patch's tag, and that copy is not rewritt
    `CHANGELOG.md` section and pushed `vx.y.z`. Read the section: its heading is
    `## [x.y.z](<compare link>) (YYYY-MM-DD)`, then `### English`, `### 简体中文` and
    `### 한국어`, the model wrote all three, and each bullet links the commits it
-   describes and any issue they close. The update window shows all translations;
-   the GitHub release page shows only the English notes.
-3. Confirm the called Build run verified both mounted
-   images, and published `WallpaperMachine-x.y.z-arm64.dmg` and
-   `WallpaperMachine-x.y.z-x86_64.dmg`, each with its `.sha256`
-   sidecar, `WallpaperMachine-update.json` and a provenance attestation. The
+   describes and any issue they close. Sparkle shows the matching localized
+   plain-text notes; GitHub shows only the English block.
+3. Confirm the called Build run verified both mounted images, and published
+   `WallpaperMachine-x.y.z-arm64.dmg` and `WallpaperMachine-x.y.z-x86_64.dmg`, each
+   with its `.sha256` sidecar, `WallpaperMachine-update.json` and a provenance
+   attestation. For a Sparkle release, confirm `WallpaperMachine-x.y.z-arm64.zip` and
+   `appcast.xml` are public too, and that the website streams the same bytes as
+   GitHub rather than rewriting the feed. The
    manifest's `digest` must equal the sidecar's checksum, and its `changelog` must
    start with the new version's heading:
-   `curl -sL https://github.com/WallpaperMachine/WallpaperMachine/releases/latest/download/WallpaperMachine-update.json`.
+   `curl -sL https://github.com/MMFoundation/WallpaperMachine/releases/latest/download/WallpaperMachine-update.json`.
 4. Read the release body on the page: it should contain only the English notes
    from the current `CHANGELOG.md` section, followed by the install footer,
    with its issue and commit links, without Chinese or Korean sections or a raw

@@ -1,6 +1,21 @@
 import Darwin
 import Foundation
 
+struct LinkedFolderDestinationIdentity: Codable, Equatable, Sendable {
+    let volume: String
+    let file: UInt64
+    let birthSeconds: Int64
+    let birthNanoseconds: Int64
+
+    static func read(_ directory: URL) -> Self? {
+        var info = stat()
+        guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              let volume = try? directory.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString else { return nil }
+        return Self(volume: volume, file: UInt64(info.st_ino), birthSeconds: Int64(info.st_birthtimespec.tv_sec),
+                    birthNanoseconds: Int64(info.st_birthtimespec.tv_nsec))
+    }
+}
+
 /// Copies user imports non-destructively and adopts validated private Steam downloads.
 actor WallpaperImportService {
     enum DuplicatePolicy: String, CaseIterable, Identifiable, Sendable {
@@ -21,12 +36,51 @@ actor WallpaperImportService {
         /// The part of `importedIDs` that took the place of an installed project. Wallpaper options,
         /// user files and collections are keyed by id, so they stay with the new files.
         var replacedIDs: [String] = []
-        var failures: [String] = []
+        private(set) var failures: [String] = []
+        private(set) var failedSources: Set<String> = []
         var cancelled = false
         /// Folders whose name is not a Workshop id but whose manifest names the item they are
         /// a copy of: folder name to item id. They are filed under that id.
         var recognizedWorkshopIDs: [String: String] = [:]
+        var linkedDestinations: [String: LinkedFolderDestinationIdentity] = [:]
+        var changedSources: Set<String> = []
+
+        mutating func recordFailure(_ error: Error, source: String) {
+            failedSources.insert(source)
+            failures.append("\(source): \(error.localizedDescription)")
+        }
     }
+
+    struct LinkedImport: Sendable {
+        var replacingOwned: [String: LinkedFolderDestinationIdentity]
+        let sourceRoot: LinkedFolderSourceIdentity
+        let expected: [String: LinkedFolderScan.Item]
+
+        func verifySource(_ candidate: URL, checkingStamp: Bool = false) throws {
+            guard var settled = expected[candidate.lastPathComponent]?.stamp, let source = settled.source else { throw ChangedSource() }
+            let folder = candidate.deletingLastPathComponent()
+            if let base = settled.presetBase {
+                if let sibling = base.sibling {
+                    let beside = folder.appendingPathComponent(base.name)
+                    if checkingStamp, LinkedFolderScanner.stamp(at: beside, source: sibling.source)?.fingerprint != sibling.fingerprint {
+                        throw ChangedSource()
+                    }
+                    guard LinkedFolderSourceIdentity.read(beside) == sibling.source else { throw ChangedSource() }
+                } else if !LinkedFolderScanner.canUseInstalledPresetBase(named: base.name, in: folder) {
+                    throw ChangedSource()
+                }
+                settled.presetBase = nil
+            }
+            if checkingStamp {
+                guard LinkedFolderScanner.stamp(at: candidate, source: source) == settled else { throw ChangedSource() }
+                try Task.checkCancellation()
+            }
+            guard LinkedFolderSourceIdentity.read(folder) == sourceRoot,
+                  LinkedFolderSourceIdentity.read(candidate) == source else { throw ChangedSource() }
+        }
+    }
+
+    private struct ChangedSource: Error {}
 
     struct ImportError: LocalizedError {
         let message: String
@@ -46,6 +100,29 @@ actor WallpaperImportService {
     /// Library ids of imported pictures start with this, so the panel can tell a still image
     /// it packaged from a web wallpaper someone wrote.
     static let imageIDPrefix = "image-"
+
+    /// The library id an import gives a source of this name, before any duplicate policy: a
+    /// folder keeps its name (unless its manifest names the Workshop item it copies, see
+    /// `Report.recognizedWorkshopIDs`), a picture is `image-<name>`, a video or web page
+    /// `local-<name>`. Nil for a file the import does not take.
+    static func libraryID(forSourceNamed name: String, isDirectory: Bool) -> String? {
+        if isDirectory { return name }
+        let ext = (name as NSString).pathExtension.lowercased()
+        if imageExtensions.contains(ext) { return imageIDPrefix + name }
+        if videoExtensions.contains(ext) || webExtensions.contains(ext) { return "local-" + name }
+        return nil
+    }
+
+    /// The id of this project and the base it copies, if it is a preset.
+    nonisolated static func projectSource(at source: URL) -> (id: String, dependency: String?)? {
+        let name = source.lastPathComponent
+        guard let manifest = readManifest(at: source) else { return nil }
+        return (workshopID(name) ?? inferredWorkshopID(in: manifest) ?? name, presetDependency(in: manifest))
+    }
+
+    nonisolated private static func projectID(named name: String, manifestAt folder: URL) -> String {
+        workshopID(name) ?? inferredWorkshopID(in: readManifest(at: folder)) ?? name
+    }
     nonisolated static let stagingPrefix = ".WallpaperMachine-import-"
     nonisolated static let stagingOwnerName = ".owner"
     nonisolated private static let stagingOwnerMarker = Data("WallpaperMachine local import v1\n".utf8)
@@ -69,7 +146,7 @@ actor WallpaperImportService {
     }
 
     func importItems(
-        _ sources: [URL], into library: URL, duplicates: DuplicatePolicy,
+        _ sources: [URL], into library: URL, duplicates: DuplicatePolicy, linked: LinkedImport? = nil,
         progress: @Sendable (String) async -> Void
     ) async throws -> Report {
         let fm = FileManager.default
@@ -100,25 +177,27 @@ actor WallpaperImportService {
             defer { if scoped { source.stopAccessingSecurityScopedResource() } }
             do {
                 try Task.checkCancellation()
-                for candidate in try discover(source) {
+                for candidate in try (linked == nil ? discover(source) : [source]) {
                     try Task.checkCancellation()
                     guard seen.insert(candidate.resolvingSymlinksInPath().standardizedFileURL.path).inserted else { continue }
                     let name = candidate.lastPathComponent
                     await progress(String(localized: "Importing \(name)…"))
                     do {
                         try await importCandidate(candidate, into: managed, staging: staging,
-                                                  duplicates: duplicates, report: &report)
+                                                  duplicates: duplicates, linked: linked, report: &report)
                     } catch is CancellationError {
                         throw CancellationError()
+                    } catch is ChangedSource {
+                        report.changedSources.insert(name)
                     } catch {
-                        report.failures.append("\(name): \(error.localizedDescription)")
+                        report.recordFailure(error, source: name)
                     }
                 }
             } catch is CancellationError {
                 report.cancelled = true
                 break
             } catch {
-                report.failures.append("\(source.lastPathComponent): \(error.localizedDescription)")
+                report.recordFailure(error, source: source.lastPathComponent)
             }
         }
         return report
@@ -135,26 +214,28 @@ actor WallpaperImportService {
     /// Imports one candidate into `library`, recording the outcome in `report`. Throws what stops
     /// this candidate; the caller turns that into a failure line and carries on.
     private func importCandidate(
-        _ candidate: URL, into library: URL, staging: URL, duplicates: DuplicatePolicy, report: inout Report
+        _ candidate: URL, into library: URL, staging: URL, duplicates: DuplicatePolicy, linked: LinkedImport?, report: inout Report
     ) async throws {
         let fm = FileManager.default
         let name = candidate.lastPathComponent
+        try linked?.verifySource(candidate)
         let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
         guard !isWithin(resolved, library), !isWithin(library, resolved) else {
             throw ImportError(message: String(localized: "Choose a source outside WallpaperMachine’s managed library."))
         }
 
-        let isDirectory = try downloadMetadata(at: candidate).st_mode & S_IFMT == S_IFDIR
+        let mode = try downloadMetadata(at: candidate).st_mode & S_IFMT
+        if mode == S_IFLNK {
+            throw ImportError(message: String(localized: "Symbolic links are not imported. Choose the original folder or file instead."))
+        }
+        if linked != nil, mode != S_IFDIR, mode != S_IFREG { throw POSIXError(.ESTALE) }
+        let isDirectory = mode == S_IFDIR
         let ext = candidate.pathExtension.lowercased()
         let kind: CandidateKind
         var id = name
         if isDirectory {
             kind = .project
-            if Self.workshopID(name) == nil, let inferred = inferredWorkshopID(of: candidate) {
-                id = inferred
-                report.recognizedWorkshopIDs[name] = inferred
-                AppLog.info("import: \(name) is a copy of Workshop item \(inferred); filing it under that id")
-            }
+            id = Self.projectID(named: name, manifestAt: candidate)
         } else if Self.imageExtensions.contains(ext) {
             kind = .image(ext)
             id = Self.imageIDPrefix + name
@@ -170,17 +251,39 @@ actor WallpaperImportService {
         guard !id.contains("/"), isSafeRelativePath(id) else {
             throw ImportError(message: String(localized: "The folder name cannot be used as a library identifier."))
         }
+        let sourceID = id
+        if let linked {
+            guard let target = linked.expected[name]?.libraryID,
+                  target == sourceID || (target.lowercased() == sourceID.lowercased() && linked.replacingOwned[target] != nil)
+            else { throw POSIXError(.ESTALE) }
+            id = target
+        }
+        if isDirectory, name != sourceID {
+            report.recognizedWorkshopIDs[name] = id
+            AppLog.info("import: \(name) is a copy of Workshop item \(id); filing it under that id")
+        }
 
         var destination = library.appendingPathComponent(id, isDirectory: true)
+        let authorized = linked?.replacingOwned[id]
         var replacing = false
         if (try? downloadMetadata(at: destination)) != nil {
+            if linked != nil, authorized == nil || authorized != LinkedFolderDestinationIdentity.read(destination) {
+                report.skipped.append(name)
+                return
+            }
             var imageExtension: String?
             if case .image(let kept) = kind { imageExtension = kept }
             switch try resolveDuplicate(duplicates, candidate: candidate, isDirectory: isDirectory,
                                         imageExtension: imageExtension, installed: destination) {
             case .skip(let identical):
+                try linked?.verifySource(candidate, checkingStamp: identical)
                 report.skipped.append(name)
-                if identical { report.identical.append(name) }
+                if identical {
+                    report.identical.append(name)
+                    if let authorized, LinkedFolderDestinationIdentity.read(destination) == authorized {
+                        report.linkedDestinations[id] = authorized
+                    }
+                }
                 return
             case .keepBoth:
                 id += "-" + UUID().uuidString
@@ -195,7 +298,7 @@ actor WallpaperImportService {
         case .project:
             if let preset = presetManifest(at: candidate) {
                 try buildPreset(preset, from: candidate, into: built, library: library,
-                                workshopID: Self.workshopID(id))
+                                workshopID: Self.workshopID(id), linked: linked)
             } else {
                 try validateProject(at: candidate)
                 try copySafely(candidate, to: built)
@@ -223,15 +326,39 @@ actor WallpaperImportService {
 
         try validateProject(at: built)
         try Task.checkCancellation()
+        try linked?.verifySource(candidate, checkingStamp: true)
+        if linked != nil, isDirectory, Self.projectID(named: name, manifestAt: built) != sourceID {
+            throw POSIXError(.ESTALE)
+        }
+        let publishedIdentity: LinkedFolderDestinationIdentity?
+        if linked != nil {
+            guard let identity = LinkedFolderDestinationIdentity.read(built) else { throw POSIXError(.ESTALE) }
+            publishedIdentity = identity
+        } else {
+            publishedIdentity = nil
+        }
         if replacing {
             try requireInstalledProject(destination)
+            if let authorized, LinkedFolderDestinationIdentity.read(destination) != authorized {
+                report.skipped.append(name)
+                return
+            }
             let code = Self.exchange(built, with: destination)
             guard code == 0 else { throw Self.replaceFailure(id, String(cString: strerror(code)) + ".") }
             report.replacedIDs.append(id)
             AppLog.info("import: replaced \(id) with the imported copy")
+        } else if linked != nil {
+            guard renamex_np(built.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+                if errno == EEXIST {
+                    report.skipped.append(name)
+                    return
+                }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
         } else {
             try fm.moveItem(at: built, to: destination)
         }
+        report.linkedDestinations[id] = publishedIdentity
         report.importedIDs.append(id)
     }
 
@@ -261,7 +388,7 @@ actor WallpaperImportService {
         for id in names.sorted() where id.hasPrefix("local-") {
             guard !Task.isCancelled else { break }
             let folder = library.appendingPathComponent(id, isDirectory: true)
-            guard holdsProjectManifest(folder), var manifest = readManifest(at: folder),
+            guard holdsProjectManifest(folder), var manifest = Self.readManifest(at: folder),
                   manifest["type"] as? String == "video", manifest["preview"] == nil,
                   let file = manifest["file"] as? String, !file.contains("/"), isSafeRelativePath(file),
                   file != StillImageWallpaper.previewFile,
@@ -285,10 +412,19 @@ actor WallpaperImportService {
 
     /// Builds a self-contained wallpaper from a preset folder and the base it names, found beside
     /// the preset or already installed. The base is copied, never changed.
-    private func buildPreset(_ preset: Preset, from source: URL, into built: URL, library: URL, workshopID: String?) throws {
+    private func buildPreset(_ preset: Preset, from source: URL, into built: URL, library: URL, workshopID: String?,
+                             linked: LinkedImport?) throws {
         let beside = source.deletingLastPathComponent().appendingPathComponent(preset.dependency, isDirectory: true)
         let installed = library.appendingPathComponent(preset.dependency, isDirectory: true)
-        let base = try presetBase(of: preset, among: [beside, installed])
+        let candidates: [URL]
+        if let linked {
+            guard let expected = linked.expected[source.lastPathComponent]?.stamp.presetBase,
+                  expected.name == preset.dependency else { throw ChangedSource() }
+            candidates = [expected.sibling == nil ? installed : beside]
+        } else {
+            candidates = [beside, installed]
+        }
+        let base = try presetBase(of: preset, among: candidates)
         try requireRegularTree(base)
         try FileManager.default.copyItem(at: base, to: built)
         try overlay(source, onto: built) { try copySafely($0, to: $1) }
@@ -397,10 +533,9 @@ actor WallpaperImportService {
         let files = FileManager.default
         guard let candidates = try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
         let deadline = Date().addingTimeInterval(-max(0, quiet)).timeIntervalSince1970
-        for staging in candidates where staging.lastPathComponent.hasPrefix(stagingPrefix) {
-            let suffix = String(staging.lastPathComponent.dropFirst(stagingPrefix.count))
+        for staging in candidates where FileLocation.hasStagingName(staging, prefix: stagingPrefix) {
             var metadata = stat()
-            guard UUID(uuidString: suffix) != nil, lstat(staging.path, &metadata) == 0,
+            guard lstat(staging.path, &metadata) == 0,
                   metadata.st_mode & S_IFMT == S_IFDIR else { continue }
             let descriptor = open(staging.appendingPathComponent(stagingOwnerName).path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
             if descriptor >= 0 {
@@ -613,15 +748,19 @@ actor WallpaperImportService {
     /// The preset described by `root/project.json`, or nil when it is anything else; ordinary
     /// validation then reports what is wrong with it.
     private func presetManifest(at root: URL) -> Preset? {
-        guard let manifest = readManifest(at: root),
-              ((manifest["type"] as? String) ?? "").isEmpty,
-              let dependency = Self.workshopID(manifest["dependency"]) else { return nil }
+        guard let manifest = Self.readManifest(at: root),
+              let dependency = Self.presetDependency(in: manifest) else { return nil }
         return Preset(manifest: manifest, dependency: dependency)
+    }
+
+    private static func presetDependency(in manifest: [String: Any]?) -> String? {
+        guard let manifest, ((manifest["type"] as? String) ?? "").isEmpty else { return nil }
+        return workshopID(manifest["dependency"])
     }
 
     /// The JSON object in `root/project.json`, or nil unless that is a regular file (not a link)
     /// of at most 16 MB without a byte-order mark. Import validation still insists on UTF-8.
-    private func readManifest(at root: URL) -> [String: Any]? {
+    nonisolated private static func readManifest(at root: URL) -> [String: Any]? {
         let url = root.appendingPathComponent("project.json")
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
               values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 0) <= 16 * 1024 * 1024,
@@ -633,8 +772,8 @@ actor WallpaperImportService {
     /// manifest's `workshopid`, else the item its `workshopurl` points at. Only a whole positive
     /// number counts. The folder name is not consulted (a title like "2077" is not an id), and a
     /// manifest naming nothing usable leaves the folder name as the library id.
-    private func inferredWorkshopID(of folder: URL) -> String? {
-        guard let manifest = readManifest(at: folder) else { return nil }
+    nonisolated private static func inferredWorkshopID(in manifest: [String: Any]?) -> String? {
+        guard let manifest else { return nil }
         // A fraction, an exponent (`1e3`) or a number too large for 64 bits is a measurement, not an identifier.
         let isMeasurement = (manifest["workshopid"] as? NSNumber).map { ["f", "d"].contains(String(cString: $0.objCType)) } ?? false
         if !isMeasurement, let id = Self.workshopID(manifest["workshopid"]) { return id }

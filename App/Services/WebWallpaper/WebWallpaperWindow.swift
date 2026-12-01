@@ -115,6 +115,9 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
     private struct CommittedState {
         var propertiesJSON: String?
         var fps: UInt32?
+        /// Lowercase BCP-47 `language` tag delivered via `applyGeneralProperties`, or nil to
+        /// follow `AppLanguageStore.shared.effective` at delivery time.
+        var language: String?
         /// The refresh rate of the display the page is on, 0 while unknown.
         var displayRefreshRate = 0
         /// Multiplies the page's `devicePixelRatio`; 1 is the display's own.
@@ -123,7 +126,13 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
         /// is zoomed out by (`WebWallpaperProtocol.pageZoom(forBackingScale:)`).
         var backingScale: Double = 1
         var volume: Float = 1
+        var duckingGain: Float = 1
         var muted = false
+
+        var effectiveAudioVolume: Float {
+            WebWallpaperAudioOutput.effectiveVolume(
+                volume: volume, muted: muted, duckingGain: duckingGain)
+        }
         /// The bridge's composed pause, not only the Play/Pause button: user
         /// pause, battery Pause, and the renderer's own presentation and
         /// per-display suspension all arrive through `BridgeWebWallpaper.paused`.
@@ -156,6 +165,10 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
     private(set) var documentGeneration: UInt64 = 0
     private var committed = CommittedState()
     private(set) var audioOutputCapabilities: WebWallpaperAudioOutput.Capabilities?
+    /// The effective WebAudio gain and host media-volume scaling mode baked into the current
+    /// document's document-start user script.
+    private var seededAudioGain: Float = 1
+    private var seededMediaScaledByHost = true
     private let surface: RuntimeSurfaceKey
     private let counters: RuntimeCounters
     private let recovery: RecoveryPolicy
@@ -437,6 +450,12 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
         onLoading?()
         deliverAudioOutput()
         webView.loadFileURL(entryURL, allowingReadAccessTo: projectURL)
+        // The incoming document starts from the document-start user script's baked seed rather
+        // than whatever was evaluated into the outgoing document before navigation.
+        WebWallpaperAudioOutput.seedWebAudioGainCache(
+            volume: seededAudioGain,
+            mediaScaledByHost: seededMediaScaledByHost,
+            for: webView)
     }
 
     func stop() {
@@ -449,7 +468,9 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
         documentGeneration += 1
         isLoaded = false
         forgetDocumentState()
-        _ = WebWallpaperAudioOutput.apply(volume: committed.volume, muted: true, to: webView)
+        _ = WebWallpaperAudioOutput.apply(
+            volume: committed.volume, muted: true, duckingGain: committed.duckingGain, to: webView)
+        WebWallpaperAudioOutput.resetWebAudioGainCache(for: webView)
         messageProxy.page = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: WebWallpaperProtocol.messageHandlerName)
         webView.stopLoading()
@@ -469,9 +490,14 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
     /// paths in `deliverGeneralProperties` and `deliverRenderScale` keep a
     /// running document in step afterwards.
     private func installUserScripts() {
+        let initialAudioGain = committed.effectiveAudioVolume
+        let initialMediaScaledByHost = WebWallpaperAudioOutput.supportsMediaVolume(for: webView)
+        seededAudioGain = initialAudioGain
+        seededMediaScaledByHost = initialMediaScaledByHost
         let seed = WebWallpaperProtocol.Seed(
             framePacing: true, frameLimit: frameLimit, renderScale: Double(committed.renderScale),
-            screenScale: committed.backingScale)
+            screenScale: committed.backingScale, audioGain: Double(initialAudioGain),
+            mediaVolumeScaledByHost: initialMediaScaledByHost)
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
         for script in WebWallpaperProtocol.userScripts(seed: seed) { controller.addUserScript(script) }
@@ -562,10 +588,20 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
         deliverScreenScale()
     }
 
-    func applyGeneralProperties(fps: UInt32) {
+    func applyGeneralProperties(fps: UInt32, language: String? = nil) {
         let before = frameLimit
         committed.fps = fps
+        if let language {
+            committed.language = WebWallpaperProtocol.generalLanguage(forTag: language)
+        }
         logFrameLimit(changedFrom: before)
+        deliverGeneralProperties()
+    }
+
+    func applyLanguage(_ language: String) {
+        let normalized = WebWallpaperProtocol.generalLanguage(forTag: language)
+        guard normalized != committed.language else { return }
+        committed.language = normalized
         deliverGeneralProperties()
     }
 
@@ -602,12 +638,14 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
             """, load: logLoad)
     }
 
-    func applyAudioOutput(volume: Float, muted: Bool) {
-        guard committed.volume != volume || committed.muted != muted || audioOutputCapabilities == nil else {
+    func applyAudioOutput(volume: Float, muted: Bool, duckingGain: Float = 1) {
+        guard committed.volume != volume || committed.muted != muted
+                || committed.duckingGain != duckingGain || audioOutputCapabilities == nil else {
             return
         }
         committed.volume = volume
         committed.muted = muted
+        committed.duckingGain = duckingGain
         deliverAudioOutput()
     }
 
@@ -866,11 +904,12 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
 
     private func deliverGeneralProperties() {
         guard isLoaded, let fps = committed.fps else { return }
+        let language = committed.language ?? AppLanguageStore.shared.effective.generalPropertyLanguage
         // One call, so the page's listener and its frame pacing change together.
         run("""
             \(WebWallpaperProtocol.hostCall(.applyGeneralProperties, "general"));
             \(WebWallpaperProtocol.hostCall(.setFrameLimit, "limit"));
-            """, arguments: ["general": ["fps": Int(fps)], "limit": frameLimit])
+            """, arguments: ["general": ["fps": Int(fps), "language": language], "limit": frameLimit])
     }
 
     private func deliverRenderScale() {
@@ -883,9 +922,13 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
         run(WebWallpaperProtocol.hostCall(.setScreenScale, "scale"), arguments: ["scale": committed.backingScale])
     }
 
-    private func deliverAudioOutput() {
+    private func deliverAudioOutput(forceWebAudioSync: Bool = false) {
         audioOutputCapabilities = WebWallpaperAudioOutput.apply(
-            volume: committed.volume, muted: committed.muted || committed.volume == 0, to: webView)
+            volume: committed.volume,
+            muted: committed.muted || committed.effectiveAudioVolume == 0,
+            duckingGain: committed.duckingGain,
+            to: webView,
+            forceWebAudioSync: forceWebAudioSync)
     }
 
     private func deliverPaused() {
@@ -898,7 +941,10 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
     /// changed, so nothing would be sent and the page would start blank.
     private func replayCommittedState() {
         counters.record(.webStateReplayed, for: surface)
-        deliverAudioOutput()
+        let currentMediaScaled = WebWallpaperAudioOutput.supportsMediaVolume(for: webView)
+        deliverAudioOutput(
+            forceWebAudioSync: committed.effectiveAudioVolume != seededAudioGain
+                || currentMediaScaled != seededMediaScaledByHost)
         deliverUserProperties()
         deliverGeneralProperties()
         deliverRenderScale()
@@ -1001,20 +1047,24 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
         for change in changes { send(change) }
     }
 
+    /// What the page asks the host for, from its state now.
+    private var demand: WebWallpaperPageDemand {
+        .classify(WebWallpaperPageDemand.Facts(
+            live: isLoaded && !hostSuspended, userPaused: committed.userPaused,
+            audioListener: audioListenerRegistered, mediaListener: mediaListenerRegistered,
+            audioResponse: audioResponseEnabled, mediaIntegration: mediaIntegrationEnabled))
+    }
+
     /// Recomputes what the host owes this page and reports only real changes,
     /// so a reconcile that alters nothing does not reopen the capture tap or
     /// re-add a consumer to the media provider.
     private func refreshDemand() {
-        let live = isLoaded && !hostSuspended
-        // The renderer stops capturing for a wallpaper the user paused, so nothing is polled for it.
-        let audio = live && !committed.userPaused && audioListenerRegistered && audioResponseEnabled
+        let audio = demand.audio
         if audio != audioDemand {
             audioDemand = audio
             onAudioDemandChanged?(audio)
         }
-        let media = MediaDemand(
-            listening: live && mediaListenerRegistered,
-            consuming: live && mediaListenerRegistered && mediaIntegrationEnabled)
+        let media = demand.media
         if media != mediaDemand {
             mediaDemand = media
             onMediaDemandChanged?(media)
@@ -1033,8 +1083,7 @@ final class WebWallpaperPage: NSObject, WKNavigationDelegate {
     /// inspector's audio status does not count it as delivery. With Audio response on,
     /// the pump feeds the page, silence included, and this stays off.
     private func refreshSilence() {
-        let wanted = isLoaded && !hostSuspended && !committed.userPaused
-            && audioListenerRegistered && !audioResponseEnabled
+        let wanted = demand.feedsSilence
         guard wanted != (silenceTask != nil) else { return }
         silenceTask?.cancel()
         silenceTask = nil

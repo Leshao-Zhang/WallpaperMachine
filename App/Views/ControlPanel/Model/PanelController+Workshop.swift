@@ -28,7 +28,7 @@ extension PanelController {
         ? nil
         : TileDownloadState.workshop(
           title: item.title, request: downloadRequestRow(for: item.id),
-          job: steamDownloadRow(for: item.id), setupIsReady: steamSetup.isReady))
+          job: steamDownloadRow(for: item.id), setupIsReady: steamDownloadsReady))
   }
 
   /// What the Discover inspector offers for the item's download, and what it says about it.
@@ -49,7 +49,7 @@ extension PanelController {
   func workshopUpdateNotice(for id: String) -> WorkshopUpdateNotice? {
     WorkshopUpdateNotice.make(
       update: workshopUpdate(for: id), request: downloadRequestRow(for: id),
-      job: steamDownloadRow(for: id))
+      job: steamDownloadRow(for: id), id: id)
   }
 
   /// Why a wallpaper that arrived through **Download and apply** was left alone ("you chose another
@@ -92,6 +92,8 @@ extension PanelController {
   ///
   /// `kind` is every type unless a caller narrows it; the panel narrows by tags alone. The limits
   /// are those the controls keep: 32 required and 64 excluded tags of at most 128 characters.
+  /// A search whose typing pause or translation ends after the window closed is dropped, so
+  /// nothing reads Steam again for a closed panel.
   func searchWorkshop(
     text: String, sort: WorkshopSort, tags: [String], excludedTags: [String],
     kind: WorkshopKind = .all
@@ -104,6 +106,7 @@ extension PanelController {
       if typed == workshop.declinedTranslationText { nil } else {
         await searchTranslation.translation(for: text)
       }
+    guard !isStopped else { return }
     try await run(.immediate) {
       workshop.searchText = text
       workshop.searchTranslation = translation
@@ -130,19 +133,22 @@ extension PanelController {
     }
   }
 
-  /// Opens an author's wallpapers from a tile, so Back returns to the list it was opened from.
-  /// `id` is the author's SteamID64.
-  func openWorkshopAuthor(id: String, name: String) async throws {
-    guard SteamWebSession.isSteamID(id), name.count <= 256 else { throw InvalidControlValue() }
-    try await run(.immediate) { workshop.open(.creator(id: id, name: name)) }
-  }
-
-  /// Opens a collection's wallpapers. A collection is a list, never a download.
-  func openWorkshopCollection(id: String, title: String) async throws {
-    guard !id.isEmpty, id.count <= 20, UInt64(id) != nil, title.count <= 512 else {
+  /// Opens an author's wallpapers from a tile, so Back returns to the list it was opened from as
+  /// it was left, its grid at `scrollOffset`. `id` is the author's SteamID64.
+  func openWorkshopAuthor(id: String, name: String, leavingAt scrollOffset: Double = 0) async throws {
+    guard SteamWebSession.isSteamID(id), name.count <= 256, scrollOffset.isFinite, scrollOffset >= 0 else {
       throw InvalidControlValue()
     }
-    try await run(.immediate) { workshop.open(.collection(id: id, title: title)) }
+    try await run(.immediate) { workshop.open(.creator(id: id, name: name), leavingAt: scrollOffset) }
+  }
+
+  /// Opens a collection's wallpapers. A collection is a list, never a download. Back returns to the
+  /// list it was opened from as it was left, its grid at `scrollOffset`.
+  func openWorkshopCollection(id: String, title: String, leavingAt scrollOffset: Double = 0) async throws {
+    guard !id.isEmpty, id.count <= 20, UInt64(id) != nil, title.count <= 512, scrollOffset.isFinite,
+      scrollOffset >= 0
+    else { throw InvalidControlValue() }
+    try await run(.immediate) { workshop.open(.collection(id: id, title: title), leavingAt: scrollOffset) }
   }
 
   /// Installed's **Show in Steam Workshop**, for a Workshop link or id that is not installed:
@@ -162,9 +168,14 @@ extension PanelController {
     try await navigate(.workshop)
   }
 
-  /// Returns to the source the shown one was opened from; nothing when it was not opened from one.
-  func workshopGoBack() async throws {
-    try await run(.immediate) { workshop.back() }
+  /// Returns to the list the shown one was opened from, as it was left (`WorkshopStore.back`), and
+  /// answers where its grid was; nil when the list is read again from its first page, or when the
+  /// shown one was not opened from another.
+  @discardableResult
+  func workshopGoBack() async throws -> Double? {
+    var offset: Double?
+    try await run(.immediate) { offset = workshop.back() }
+    return offset
   }
 
   /// Loads a page of the list on show. A number outside Steam's 1,000 pages is clamped into them,
@@ -221,6 +232,16 @@ extension PanelController {
     if workshop.steamWebSession != nil {
       store.supportPrompt?.recordSubscriptionsOffered()
       try? await workshop.refreshSubscribedIDs()
+      if workshop.steamWebSession?.personaName == nil {
+        await workshop.refreshSteamWebPersonaName()
+      }
+    }
+  }
+
+  /// Fetches the signed-in Steam Community browsing account's persona name when not yet cached.
+  func refreshSteamWebPersonaName() async throws {
+    try await run(.direct) {
+      await workshop.refreshSteamWebPersonaName()
     }
   }
 
@@ -256,8 +277,8 @@ extension PanelController {
   }
 
   /// **More by this author** in the Installed inspector's menu: Discover with the author's
-  /// wallpapers, Back returning to the list it showed. The library keeps no author, so a wallpaper
-  /// Discover has not shown is looked up on Steam first.
+  /// wallpapers, Back returning to the list it showed as it was left, its grid where it was. The
+  /// library keeps no author, so a wallpaper Discover has not shown is looked up on Steam first.
   func openInstalledWorkshopAuthor(id: String) async throws {
     guard let itemID = TelemetryWallpaper.workshopID(id) else { throw InvalidControlValue() }
     var item = workshop.workshopItem(id: itemID)
@@ -280,11 +301,11 @@ extension PanelController {
         message: L("Steam did not say who made this wallpaper, so their other wallpapers can’t be shown."))
     }
     // Opened before the page is shown, so a first visit loads the author and not the browse list.
-    try await openWorkshopAuthor(id: author, name: item.creator)
+    try await openWorkshopAuthor(id: author, name: item.creator, leavingAt: workshopBrowser.scrollOffset)
     try await navigate(.workshop)
   }
 
-  /// **Import my subscriptions**, in the welcome guide and the one-time offer: signs in to Steam
+  /// **Import my subscriptions**, in the one-time offer: signs in to Steam
   /// Community first when no session is held, waiting for that window, then downloads every
   /// subscribed wallpaper the library lacks, as `downloadSubscribedWorkshopItems` does. Answers how
   /// many were queued, 0 when the library already has them all, or nil when no session came of
@@ -308,7 +329,14 @@ extension PanelController {
   /// Forgets the Steam Community session, also on this Mac; Your subscriptions empties if it was on
   /// show.
   func steamWebSignOut() async throws {
-    try await run(.immediate) { workshop.signOutOfSteamWeb() }
+    try await run(.immediate) {
+      do {
+        try workshop.signOutOfSteamWeb()
+      } catch {
+        // Still signed in, as the panel keeps showing: the keychain kept the session.
+        throw WallpaperActionError(message: L("Could not log out of Steam: \(error.localizedDescription)"))
+      }
+    }
   }
 
   /// Downloads every wallpaper the signed-in account subscribes to that the library lacks.
@@ -326,19 +354,52 @@ extension PanelController {
     }
   }
 
+  /// Downloads every favorite wallpaper of the signed-in account that the library lacks, reusing
+  /// Subscriptions' Application-exclusion, already-installed skip and queue rate-limit handling.
+  func downloadFavoriteWorkshopItems() async throws {
+    try await run(.direct) {
+      let installed = Set(store.librarySnapshot.wallpapers.map(\.id))
+      let missing = try await workshop.missingFavorites(installed: installed)
+      guard try await queueMissingWorkshopItems(missing) > 0 else {
+        throw WallpaperActionError(
+          message: L("Every favorite wallpaper is already in your library."))
+      }
+    }
+  }
+
+  /// Downloads every wallpaper in collection `id` that the library lacks, reusing Subscriptions'
+  /// Application-exclusion, already-installed skip and queue rate-limit handling.
+  func downloadCollectionWorkshopItems(id: String) async throws {
+    guard !id.isEmpty, id.count <= 20, UInt64(id) != nil else { throw InvalidControlValue() }
+    try await run(.direct) {
+      let installed = Set(store.librarySnapshot.wallpapers.map(\.id))
+      let missing = try await workshop.missingCollectionItems(id: id, installed: installed)
+      guard try await queueMissingWorkshopItems(missing) > 0 else {
+        throw WallpaperActionError(
+          message: L("Every wallpaper in this collection is already in your library."))
+      }
+    }
+  }
+
   /// Queues the subscribed wallpapers the library lacks and answers how many there were.
   private func queueMissingSubscriptions() async throws -> Int {
     let installed = Set(store.librarySnapshot.wallpapers.map(\.id))
     let missing = try await workshop.missingSubscriptions(installed: installed)
-      .filter { $0.kind != .application }
-    guard !missing.isEmpty else { return 0 }
+    return try await queueMissingWorkshopItems(missing)
+  }
+
+  /// Queues `items` after dropping Applications, collections and already-pending downloads,
+  /// answering how many eligible missing items there were.
+  private func queueMissingWorkshopItems(_ items: [WorkshopItem]) async throws -> Int {
+    let eligible = items.filter { $0.kind != .application && !$0.isCollection }
+    guard !eligible.isEmpty else { return 0 }
     try await store.commands.run {
-      for item in missing where workshop.downloader.download(for: item.id)?.isPending != true {
+      for item in eligible where workshop.downloader.download(for: item.id)?.isPending != true {
         workshop.requestDownload(item: item, rememberSession: remembersSession, bridge: store)
         try checkDownloadError()
       }
     }
-    return missing.count
+    return eligible.count
   }
 
   // MARK: Updates and reinstalling
@@ -360,6 +421,17 @@ extension PanelController {
       guard let item = workshop.updates.available[id] else { throw InvalidControlValue() }
       workshop.requestDownload(item: item, rememberSession: remembersSession, bridge: store)
       try checkDownloadError()
+    }
+  }
+
+  /// Skips the currently available update for `id` until the author publishes an even newer
+  /// revision (`remoteUpdated > dismissedRemoteUpdated`).
+  func dismissWorkshopUpdate(id: String) async throws {
+    let id = try installedWallpaperID(id)
+    try await run(.immediate) {
+      guard let item = workshop.updates.available[id] else { throw InvalidControlValue() }
+      let remoteUpdated = workshop.updates.remoteUpdatedDate(for: id) ?? item.timeUpdated
+      workshop.updates.dismissUpdate(for: id, remoteUpdated: remoteUpdated)
     }
   }
 

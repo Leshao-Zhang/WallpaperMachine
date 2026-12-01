@@ -18,6 +18,7 @@ live under `testing/`.
 | [../CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | Conduct expected in issues, discussions, pull requests and reviews; how it is enforced |
 | [../SECURITY.md](../SECURITY.md) | Private vulnerability reporting, supported versions, scope, checking a download |
 | [build.md](build.md) | Toolchain, dependencies, build, package, install, troubleshooting |
+| [nix.md](nix.md) | Nix flake package, Home Manager and nix-darwin configuration, and verification |
 
 ## Reference
 
@@ -37,6 +38,7 @@ live under `testing/`.
 | [release.md](release.md) | Versioning, release specs, notes generation, CI pipeline, in-app updater contract |
 | [../CHANGELOG.md](../CHANGELOG.md) | Published versions, newest first; written by `scripts/release_notes.py` |
 | [development-tools.md](development-tools.md) | Optional diagnostic tools (Peekaboo, Instruments, `xctrace`), the safe setup check, and when a desktop run needs authorization |
+| [project-management.md](project-management.md) | Automatic issue/PR areas, closing-link tracking, readiness labels, DCO status, and previewing or disabling the project triage bot |
 | [../AGENTS.md](../AGENTS.md) / [../CLAUDE.md](../CLAUDE.md) | Agent rules; CLAUDE.md is a symlink, not a separate policy |
 | [../LICENSING.md](../LICENSING.md) | GPL-3.0-only source license and its origin, Priority Support (free signed download; paid support, not software), corresponding source, component licenses, bundled notices |
 | [../LICENSE](../LICENSE) | GNU GPL version 3 text, the license of this repository's source |
@@ -74,16 +76,18 @@ file; pass `rg -u` to search them deliberately.
 | Document | Purpose |
 |---|---|
 | [features/control-panel.md](features/control-panel.md) | The native window: language, tabs, toolbar, grid and inspector, pages and Settings, selection versus apply, Now Playing, target display, filtering and local collections, recently used, deleting, downloads and import |
-| [features/first-run.md](features/first-run.md) | The first-run guide over the window, the one-time support prompt after the first downloaded wallpaper, the later star prompt, the performance data question, the battery question, the subscriptions offer and the Discord invitation |
+| [features/first-run.md](features/first-run.md) | The first-run guide over the window, the one-time support prompt a day after the first downloaded wallpaper, the later star prompt, the performance data question, the battery question, the subscriptions offer and the Discord invitation |
 | [features/wallpaper-properties.md](features/wallpaper-properties.md) | Inspector properties, live preview, property presets, image placement, the compatibility check and the black-bar check |
 | [features/library-location.md](features/library-location.md) | Settings → Storage → Wallpaper library location: moving the library and downloads to another folder or an external drive and back, what moves, the copy now and the switch at the next launch, a drive that is not connected |
+| [features/linked-folders.md](features/linked-folders.md) | Settings → Library & Steam → Linked folders: folders of your own wallpapers the library follows, what a link records, when it looks, renames, Mirror deletions and the mass-removal guard |
 | [features/backup-restore.md](features/backup-restore.md) | The Settings → Storage backup package (settings, allowlisted preferences, chosen user files) and restoring it |
-| [features/updates.md](features/updates.md) | In-app update checks, the update window, automatic updates, download and verification, and installing |
-| [features/workshop-downloads.md](features/workshop-downloads.md) | Discover, SteamCMD setup, download queue |
+| [features/updates.md](features/updates.md) | Signed Sparkle updates, automatic checks, reminders, install consent and release notes |
+| [features/workshop-downloads.md](features/workshop-downloads.md) | Discover, SteamCMD setup, QR-code sign-in, download queue |
 | [features/automation.md](features/automation.md) | Weekday/time/solar/appearance rules, temporary Focus choices, global shortcuts, Shortcuts actions for wallpapers/playlists/presets, and `wallpapermachine://` links |
 | [features/display-layouts.md](features/display-layouts.md) | Saved multi-display wallpaper arrangements, copy/swap, preflight and recovery, Shortcuts, backup, mirror sets, AirPlay and a closed lid, and the per-Space boundary |
 | [features/spaces.md](features/spaces.md) | A different wallpaper for each desktop: choices by desktop UUID, windows kept on their desktop, saved posters for the others, visit/manual/Focus semantics and verification limits |
 | [features/wallpaper-switching.md](features/wallpaper-switching.md) | The switch hold: the previous picture stays on screen, then fades, while a newly chosen wallpaper loads; which switches it covers, its limits and Reduce Motion |
+| [features/desktop-widgets.md](features/desktop-widgets.md) | Clocks and dates drawn on the desktop over any wallpaper: adding, arranging and styling them in Settings, their windows, when they redraw, storage, backup and limits |
 | [features/desktop-picture.md](features/desktop-picture.md) | The static desktop picture macOS shows (Mission Control, after quit): posters, the journal of originals, refused writes, macOS 27, restoring on quit |
 | [features/playlists.md](features/playlists.md) | Per-display rotation and day/night selection, local collection sources, reusable named plans, scheduling and storage |
 | [features/pixiv.md](features/pixiv.md) | pixiv page: rankings and tag search, saving a page as a still wallpaper, pixiv sign-in and R-18 works |

@@ -14,6 +14,13 @@ Scene-content areas are in [scene-regressions.md](scene-regressions.md).
 All in `metal_scene_draw_smoke` unless noted; `metal_backend_test` needs no
 device.
 
+- **Surface release drains pending Metal work** —
+  `MetalSurfaceLifetime.ReleaseWaitsForPendingCommandsBeforeDroppingLayer` holds an
+  empty command buffer's scheduled callback, then releases an unhosted surface. The
+  release must return with the command completed, and the callback must still see its
+  layer. This covers the surface-reconfiguration path used before wallpaper replacement
+  and shutdown, including the lock-screen extension; stopping the render loop alone
+  does not finish queued presentation callbacks.
 - **Native backend admission** — `metal_backend_test`: every refused construct
   keeps its own distinct reason; a plain sheet, a sprite particle layer and a
   skinned mesh under a `g_Bones` shader are accepted; a skinning shader on a mesh
@@ -267,6 +274,17 @@ device.
   model's `applyData`) renews the revision, so the slot is copied whole, and any vertex
   write forgets the drawn size, so a writer other than the particle generator copies
   everything it filled.
+  Sprite meshes write quads directly into a packed 52-byte (thin) or 68-byte (thick)
+  vertex when the reflected inputs fit. A shader that reads the zero padding after
+  position or rotation keeps the padded layout, including an unmatched input bound at
+  position. `SpriteGeometry.PacksThinAndThickSpritesOnlyWhenPaddingCannotBeFetched`
+  exercises both layouts. Set `WALLPAPER_MACHINE_COMPACT_SPRITES=0` before loading a
+  scene to compare the padded writer and upload byte counts on the same binary.
+  Packed sprites keep one CPU record per quad until Metal writes the four corners into
+  its upload slot. Requesting a raw vertex pointer expands the records and preserves that
+  view on later rewrites. `SceneVertexArray.QuadUploadsKeepTheUndrawnTailAndExistingRawViews`
+  covers the retained prefix and raw views. Set `WALLPAPER_MACHINE_SPRITE_UPLOAD_EXPANSION=0`
+  to expand the four corners during emission.
 - **Skinning** — `MetalSceneDraw.APuppetIsSkinnedByItsOwnShaderFromThePoseTheRuntimeProduces`:
   a 64-byte reflected bone stride, the skinned quad translating by the distance
   its bone did with its width unchanged (what rules out a transposed matrix), the
@@ -588,6 +606,28 @@ device.
   material's `customShader.constValues` only gains keys or is updated in place (a
   runtime erase would have to invalidate the memo), and `RuntimeImageSource`
   never removes a name (`NamesGeneration()` moves when one is added).
+- **Metal color passes** can reuse one descriptor within a frame. Each encoder captures
+  its target, clear color and load action when it starts. Single-sample color passes
+  without depth qualify. `WALLPAPER_MACHINE_COLOR_DESCRIPTOR_REUSE=0` selects fresh
+  descriptors. `MetalSceneDraw.AReusedColorDescriptorFollowsTheTargetAndLoadActionOfEachPass`
+  checks an animated effect chain with partial coverage.
+- **SceneScript vectors** assign numeric components by name during construction.
+  Set `WALLPAPER_MACHINE_SCRIPT_VECTOR_FIELDS=0` to compare the indexed constructor.
+  `ScriptRuntimeCompat.NumericVectorConstructionPreservesLanesAndInheritedSetters`
+  checks lane defaults, signed zero, NaN and observable assignment order.
+- **Uniform delivery** borrows read-only float spans for the duration of each
+  synchronous callback; a consumer copies before returning and neither retains the
+  view nor re-enters the updater. Stored material/default values and matrix helpers
+  stay owning. Audio packing, light/shadow arrays, bone alpha and packed bone matrices
+  reach Metal without a second owning copy. The warmed audio and cached light/shadow
+  cases in `shader_updater_behavior_test` require zero heap allocations while checking
+  the complete delivered values; packing and updates still happen on every call.
+- **Optional video variants** report a readiness change when the frame boundary
+  adopts a completed pipeline, rather than counting all prepared passes before and
+  after every pump. Completions are still drained while plane sampling is disabled,
+  stale graph generations are ignored, and toggling the setting still refreshes
+  demand. The converted/direct video and live-toggle tests in
+  `metal_scene_draw_smoke` cover the selected paths.
 - **Puppet copies** reuse a result buffer in their existing shared playback state
   for the exact same finite time until a control mutation; fresh layers sharing an
   asset have independent results and attachments still apply each frame. Audio
@@ -782,6 +822,15 @@ device.
 
 ## Audio
 
+- **Independent-display sound** — bridge tests `per_display_audio` cover isolated
+  volume/mute edits, persistence and reload, inherited legacy fields, immediate
+  edits across Cancel, display-identity aliases, rejected values, and temporary
+  suppression/gain composed over saved choices. Activation test
+  `independent_display_audio_is_resolved_for_scenes_web_and_video` checks Scene,
+  Web and native-video outputs and a mirror that keeps its own sound. Native
+  `PanelDisplayActionsTests.testIndependentDisplaysShowingTheSameWallpaperKeepSeparateSoundSettings`
+  checks the display-card values after changing either screen. These use fake
+  engines, synthetic stores or offscreen models; real multi-display sound is unverified.
 - **FIFO continuity and overflow** — `audio_tests --gtest_filter='AudioResponseMonoTest.*'`
   includes `CompactedFifoPreservesEveryStereoWindow` (21 back-to-back stereo
   windows from 49 chunks of 700 frames, so windows straddle submissions; 34,300
@@ -1038,6 +1087,17 @@ engine to redo, and when.
   reading it as absent would close the scene and reload it after the glitch. All
   descriptors are synthetic; a real display that reports 0x0 while connecting was
   not reproduced.
+- **An empty active-display report preserves every scene** —
+  `engine::actor::main_display_tests::empty_active_display_reports_keep_scenes_until_displays_return`
+  checks repeated empty reports, the published snapshot, paused scenes and renderer instance
+  identity across a return, then confirms that a nonempty report still disconnects a missing
+  display. `::display_refresh_read_failures_are_reported_without_changing_scenes` keeps actual
+  platform failures visible. `display::tests::plan_refresh_skips_an_empty_active_display_report`,
+  `::refresh_plan_uses_the_main_display_in_the_same_report` and
+  `::an_empty_display_report_is_logged_once_until_a_usable_report_returns` cover the raw empty
+  report, captured main-display selection (including its fallback and zero-sized mode), and
+  bounded diagnostics. These are synthetic reports and windowless runtimes; a real lock,
+  sleep or multi-display wake cycle was not exercised.
 - **A scene moved to a display of another shape fills it** —
   `UnchangedPresent.ASceneResizedOntoADisplayOfAnotherShapeFillsItLikeAFreshOne`:
   a scene running on a 16:9 surface at 1x and rebuilt in place on a 16:10 surface at

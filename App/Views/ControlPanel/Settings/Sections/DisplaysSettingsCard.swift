@@ -195,6 +195,7 @@ struct DisplaysPlaybackDisclosure: View {
             case .match: L("Match")
             case .fill: L("Fill")
             case .matchBlurred: L("Match with blurred backdrop")
+            case .fillBlurred: L("Fill with blurred backdrop")
             }
           }(), width: 210
         ) {
@@ -203,23 +204,28 @@ struct DisplaysPlaybackDisclosure: View {
           Text("Match").tag(BridgeScalingMode.match)
           Text("Match with blurred backdrop").tag(BridgeScalingMode.matchBlurred)
           Text("Fill").tag(BridgeScalingMode.fill)
+          Text("Fill with blurred backdrop").tag(BridgeScalingMode.fillBlurred)
         }
         .disabled(playbackOff)
       }
 
       DisplaysRow(
-        item: DisplaysSettingsSection.scaleFactor, forced: forced, identity: display.id,
-        controlLabel: label(DisplaysSettingsSection.scaleFactor.title)
+        item: DisplaysSettingsSection.scale, forced: forced, identity: display.id,
+        labelsControl: false
       ) {
-        DisplaysNumberField(
-          value: display.scalingFactor, digits: 4, unit: "×",
-          accepts: { $0 > 0 }, invalidMessage: L("Enter a number greater than 0."),
-          commit: { factor in
-            await controller.launch(
-              PanelActionCoordinator.key("displaySetting", id: display.id, detail: "scalingFactor")
-            ) { try await controller.setDisplay(display.id, .scalingFactor(factor)) }.value
-          }
-        )
+        let scalePercentageTitle = L("Scale percentage")
+        let scaleFactorTitle = L("Scale factor")
+        DisplaysScaleControl(
+          factor: display.scalingFactor,
+          sliderLabel: L("\(scalePercentageTitle) for \(display.title)"),
+          fieldLabel: L("\(scaleFactorTitle) for \(display.title)")
+        ) { factor in
+          // A later choice waits for the save before it instead of being dropped as a duplicate.
+          controller.launch(
+            PanelActionCoordinator.key("displaySetting", id: display.id, detail: "scalingFactor"),
+            policy: .latestWins
+          ) { try await controller.setDisplay(display.id, .scalingFactor(factor)) }
+        }
         .disabled(playbackOff)
       }
 

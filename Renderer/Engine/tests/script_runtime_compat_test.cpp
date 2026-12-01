@@ -4,6 +4,7 @@
 #include "Runtime/ScriptedDynamicValue.hpp"
 #include "Scene/include/Scene/SceneFrameStep.hpp"
 #include "Scene/include/Scene/SceneImageEffectLayer.h"
+#include "Scene/include/Scene/SceneUpdateDemand.hpp"
 #include "Runtime/SceneSettingResolver.hpp"
 #include "Scene/Scene.h"
 #include "Scene/SceneNode.h"
@@ -1214,7 +1215,7 @@ TEST(ScriptRuntimeCompat, AComposeLayersFirstPassReadsTheScreenWhereParallaxDraw
         if (! camera_override.empty()) node.SetCamera(camera_override);
         sprite_map_t sprites;
         ShaderValue  actual;
-        updater.UpdateUniforms(&node, sprites, [&](std::string_view name, const ShaderValue& v) {
+        updater.UpdateUniforms(&node, sprites, [&](std::string_view name, std::span<const float> v) {
             if (name == "g_ModelViewProjectionMatrix") actual = v;
         });
         node.SetCamera(own);
@@ -1963,6 +1964,52 @@ export function update(value) {
     EXPECT_EQ(runtime->scriptErrorCount(), 0u);
 }
 
+TEST(ScriptRuntimeCompat, NestedTemplateAsyncBodiesKeepTheirOwnLayer) {
+    for (const bool load_from_job : {false, true}) {
+        SCOPED_TRACE(load_from_job);
+        Scene scene;
+        auto runtime = MakeRuntimeWithScene(scene);
+        auto owner = std::make_shared<SceneNode>();
+        auto loaded = std::make_shared<SceneNode>();
+        runtime->RegisterNode("owner", owner.get());
+        runtime->RegisterNode("loaded", loaded.get());
+        scene.sceneGraph->AppendChild(owner);
+        runtime->SetLayerTemplateLoader([&](std::string_view path) {
+            auto mesh = std::make_shared<SceneMesh>();
+            mesh->AddMaterial(SceneMaterial {});
+            loaded->AddMesh(mesh);
+            runtime->RegisterMaterialConstant(mesh->MaterialSlotPtr(), "u_Value",
+                ResolveFloatSetting(*runtime, {
+                    {"value", 0.0f}, {"script", R"JS(
+(async function () {
+    await Promise.resolve();
+    thisLayer.origin = new Vec3(42, 0, 0);
+    thisObject.scale = new Vec3(3);
+})();
+export function update(value) { return value; }
+)JS"}
+                }, "loaded"));
+            runtime->RegisterLayerTemplate(std::string(path), loaded, linalg::Vector2f(16, 16));
+            return true;
+        });
+        const std::string load = "thisScene.createLayer('models/nested.json');";
+        const std::string trigger = load_from_job
+            ? "Promise.resolve().then(function () {" + load + "});" : load;
+        runtime->RegisterNodeVisibility("owner", owner.get(), ResolveBoolSetting(*runtime, {
+            {"value", true}, {"script",
+                "let made = false; export function update(value) {"
+                "if (!made) { made = true; " + trigger + "} return value; }"}
+        }, "owner"));
+
+        runtime->Tick(0.01);
+        EXPECT_FLOAT_EQ(loaded->Translate().x(), 42.0f);
+        EXPECT_TRUE(loaded->Scale().isApprox(linalg::Vector3f(3, 3, 3)));
+        EXPECT_FLOAT_EQ(owner->Translate().x(), 0.0f);
+        EXPECT_TRUE(owner->Scale().isApprox(linalg::Vector3f::Ones()));
+        EXPECT_EQ(runtime->scriptErrorCount(), 0u);
+    }
+}
+
 TEST(ScriptRuntimeCompat, RecursiveTemplateLoadsAreGuardedAndMissingAssetsAreNotRetried) {
     Scene scene;
     auto runtime = MakeRuntimeWithScene(scene);
@@ -2262,6 +2309,37 @@ export function update() {
     EXPECT_EQ(runtime->scriptErrorCount(), 0u);
 }
 
+TEST(ScriptRuntimeCompat, ReplacingSharedStateReachesExistingAndNewPrograms) {
+    auto runtime = CreateSceneRuntimeContext(SceneRuntimeBootstrap {});
+    runtime->RegisterTextLayer("readout", TextLayerState { .text = "initial" });
+    runtime->RegisterTextValue("readout", ResolveStringSetting(*runtime, {
+        {"value", "initial"}, {"script", R"JS(
+export function update() { return shared.caption || 'waiting'; }
+)JS"}}, "readout"), false);
+    runtime->RegisterSceneScript(R"JS(
+'use strict';
+shared = { caption: 'first' };
+export function mediaPropertiesChanged(event) {
+    shared = { caption: event.title };
+}
+)JS", "");
+    runtime->Tick(0.01);
+    EXPECT_EQ(runtime->NodeText("readout"), "first");
+
+    runtime->RegisterTextLayer("later", TextLayerState { .text = "initial" });
+    runtime->RegisterTextValue("later", ResolveStringSetting(*runtime, {
+        {"value", "initial"}, {"script", R"JS(
+export function update() { return shared.caption || 'waiting'; }
+)JS"}}, "later"), false);
+    runtime->SetMediaIntegrationEnabled(true);
+    runtime->DispatchMediaEventJson(
+        R"({"type":"mediaPropertiesChanged","title":"new track"})");
+    runtime->Tick(0.01);
+    EXPECT_EQ(runtime->NodeText("readout"), "new track");
+    EXPECT_EQ(runtime->NodeText("later"), "new track");
+    EXPECT_EQ(runtime->scriptErrorCount(), 0u);
+}
+
 TEST(ScriptRuntimeCompat, SharedProducerRunsBeforeDependentTextAndAdvancesOncePerTick) {
     auto runtime = CreateSceneRuntimeContext(SceneRuntimeBootstrap {});
     auto producer = std::make_shared<SceneNode>();
@@ -2339,6 +2417,59 @@ TEST(ScriptRuntimeCompat, PausedMaterialTimelinePlaysOnlyWhenScriptRequestsIt) {
     runtime->Tick(0.0);
     EXPECT_FLOAT_EQ(material->customShader.constValues.at("u_Opacity")[0], 1.5f);
     EXPECT_EQ(runtime->scriptErrorCount(), 0u);
+}
+
+TEST(ScriptRuntimeCompat, SingleShotMaterialConstantTimelineClearsNodeBindingWhenFinished) {
+    auto runtime = CreateSceneRuntimeContext(SceneRuntimeBootstrap {});
+    ASSERT_NE(runtime, nullptr);
+    auto material = std::make_shared<SceneMaterial>();
+    auto node     = std::make_shared<SceneNode>();
+    runtime->RegisterNode("subject", node.get());
+    const auto setting = nlohmann::json::parse(R"({
+        "value":0.0,
+        "animation":{
+            "options":{"fps":30,"length":6,"mode":"single","name":"fade"},
+            "c0":[{"frame":0,"value":0.0},{"frame":6,"value":1.0}]
+        }
+    })");
+    const auto animation = ResolveScalarAnimation(setting);
+    ASSERT_TRUE(animation.has_value());
+    auto timeline             = std::make_shared<MaterialConstantAnimation>();
+    timeline->components[0]   = *animation;
+    timeline->component_count = 1;
+    timeline->playback        = runtime->RegisterScalarAnimation("subject", *animation);
+    runtime->RegisterMaterialConstant(material, "u_Fade", std::make_unique<DynamicValue>(0.0f),
+                                      timeline);
+
+    // While playing, both Animation and NodeBinding keep the scene clock running.
+    const uint32_t playing = runtime->DescribeTimeAdvancingWork();
+    EXPECT_TRUE(playing & SceneDemandReason::Animation);
+    EXPECT_TRUE(playing & SceneDemandReason::NodeBinding);
+
+    runtime->Tick(3.0 / 30.0);
+    EXPECT_FLOAT_EQ(material->customShader.constValues.at("u_Fade")[0], 0.5f);
+    EXPECT_TRUE(runtime->DescribeTimeAdvancingWork() & SceneDemandReason::NodeBinding);
+
+    // Once the single-shot timeline reaches its end, both bits clear so on-demand rendering sleeps.
+    runtime->Tick(4.0 / 30.0);
+    EXPECT_FLOAT_EQ(material->customShader.constValues.at("u_Fade")[0], 1.0f);
+    EXPECT_EQ(runtime->DescribeTimeAdvancingWork(), 0u);
+
+    // A startpaused single-shot material timeline starts quiet and reports no demand.
+    auto paused_runtime = CreateSceneRuntimeContext(SceneRuntimeBootstrap {});
+    ASSERT_NE(paused_runtime, nullptr);
+    auto paused_material = std::make_shared<SceneMaterial>();
+    auto paused_setting  = setting;
+    paused_setting["animation"]["options"]["startpaused"] = true;
+    const auto paused_anim = ResolveScalarAnimation(paused_setting);
+    ASSERT_TRUE(paused_anim.has_value());
+    auto paused_timeline             = std::make_shared<MaterialConstantAnimation>();
+    paused_timeline->components[0]   = *paused_anim;
+    paused_timeline->component_count = 1;
+    paused_timeline->playback        = paused_runtime->RegisterScalarAnimation("subject", *paused_anim);
+    paused_runtime->RegisterMaterialConstant(paused_material, "u_Fade",
+                                             std::make_unique<DynamicValue>(0.0f), paused_timeline);
+    EXPECT_EQ(paused_runtime->DescribeTimeAdvancingWork(), 0u);
 }
 
 // Vector constants animate per component, so a shader reading `xyzw` has to see
@@ -3361,7 +3492,7 @@ TEST(ShaderValueUpdaterCompat, FourLightColorsRoundTripAndAFifthLightTakesSlotZe
         }
         sprite_map_t sprites;
         std::unordered_map<std::string, ShaderValue> values;
-        updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, const ShaderValue& value) {
+        updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, std::span<const float> value) {
             values.emplace(std::string(name), value);
         });
         const auto& colors = values.at("g_LightsColorPremultiplied");
@@ -3383,7 +3514,7 @@ TEST(ShaderValueUpdaterCompat, FourLightColorsRoundTripAndAFifthLightTakesSlotZe
     // Fewer lights on the next draw must clear the packed fourth-light lanes.
     scene.lights.clear();
     sprite_map_t sprites;
-    updater.UpdateUniforms(node.get(), sprites, [](std::string_view name, const ShaderValue& value) {
+    updater.UpdateUniforms(node.get(), sprites, [](std::string_view name, std::span<const float> value) {
         if (name == "g_LightsColorPremultiplied")
             for (size_t i = 0; i < value.size(); ++i) EXPECT_FLOAT_EQ(value[i], 0.f);
     });
@@ -3412,7 +3543,7 @@ TEST(ShaderValueUpdaterCompat, LegacyLightsFillColorRadiusSlots) {
     }
     sprite_map_t sprites;
     std::unordered_map<std::string, ShaderValue> values;
-    updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, const ShaderValue& value) {
+    updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, std::span<const float> value) {
         values.emplace(std::string(name), value);
     });
     ASSERT_TRUE(values.contains("g_LightsColorRadius"));
@@ -3452,7 +3583,7 @@ TEST(ShaderValueUpdaterCompat, DayTimeUniformFollowsLocalClockAndWrapsAtMidnight
     const auto sample = [&] {
         updater.FrameBegin();
         std::map<std::string, float> values;
-        updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, const ShaderValue& value) {
+        updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, std::span<const float> value) {
             values[std::string(name)] = value[0];
         });
         EXPECT_EQ(values.at("g_DayTime"), values.at("g_Daytime"));
@@ -3501,7 +3632,7 @@ TEST(ShaderValueUpdaterCompat, CameraParallaxMovesEachLayerTreeByItsRootsDistanc
         updater.InitUniforms(&node, [](std::string_view name) { return name == "g_ModelMatrix"; });
         sprite_map_t sprites;
         ShaderValue  value;
-        updater.UpdateUniforms(&node, sprites, [&](std::string_view name, const ShaderValue& v) {
+        updater.UpdateUniforms(&node, sprites, [&](std::string_view name, std::span<const float> v) {
             if (name == "g_ModelMatrix") value = v;
         });
         node.UpdateTrans();
@@ -3576,7 +3707,7 @@ TEST(ShaderValueUpdaterCompat, ZeroParallaxDelayFollowsTheCursorAtOnce) {
         std::map<std::string, ShaderValue, std::less<>> values;
         sprite_map_t                                    sprites;
         updater.UpdateUniforms(node.get(), sprites,
-                               [&](std::string_view name, const ShaderValue& v) {
+                               [&](std::string_view name, std::span<const float> v) {
                                    values[std::string(name)] = v;
                                });
         return values;
@@ -3630,7 +3761,7 @@ TEST(ShaderValueUpdaterCompat, ParallaxEasesAsWallpaperEngineWhileShadersSeeTheC
         std::map<std::string, ShaderValue, std::less<>> values;
         sprite_map_t                                    sprites;
         updater.UpdateUniforms(node.get(), sprites,
-                               [&](std::string_view name, const ShaderValue& v) {
+                               [&](std::string_view name, std::span<const float> v) {
                                    values[std::string(name)] = v;
                                });
         return values;
@@ -3729,7 +3860,7 @@ TEST(ShaderValueUpdaterCompat, EffectMatricesRetainOwnerScaleAndMapQuadToLayer) 
     });
     sprite_map_t sprites;
     std::unordered_map<std::string, ShaderValue> values;
-    auto capture = [&](std::string_view name, const ShaderValue& value) {
+    auto capture = [&](std::string_view name, std::span<const float> value) {
         values[std::string(name)] = value;
     };
     updater.UpdateUniforms(node.get(), sprites, capture);
@@ -3773,7 +3904,7 @@ TEST(ShaderValueUpdaterCompat, SimulationEffectsSeeFrameTimeCursorTravelAndButto
         std::map<std::string, ShaderValue, std::less<>> values;
         sprite_map_t                                    sprites;
         updater.UpdateUniforms(node.get(), sprites,
-                               [&](std::string_view name, const ShaderValue& v) {
+                               [&](std::string_view name, std::span<const float> v) {
                                    values[std::string(name)] = v;
                                });
         return values;
@@ -3868,7 +3999,7 @@ TEST(ShaderValueUpdaterCompat, EffectModelMatrixAndInverseProjectionMatchTheEffe
     });
     sprite_map_t                                 sprites;
     std::unordered_map<std::string, ShaderValue> values;
-    updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, const ShaderValue& v) {
+    updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, std::span<const float> v) {
         values[std::string(name)] = v;
     });
     ASSERT_TRUE(values.contains("g_EffectModelMatrix"));
@@ -3927,7 +4058,7 @@ TEST(ShaderValueUpdaterCompat, EffectTextureProjectionMapsTheLayerCardOntoTheScr
         sprite_map_t                                 sprites;
         std::unordered_map<std::string, ShaderValue> values;
         updater.UpdateUniforms(node.get(), sprites,
-                               [&](std::string_view name, const ShaderValue& v) {
+                               [&](std::string_view name, std::span<const float> v) {
                                    values[std::string(name)] = v;
                                });
         ASSERT_TRUE(values.contains("g_EffectTextureProjectionMatrix"));
@@ -4189,6 +4320,53 @@ TEST(ScriptRuntimeCompat, UpdateExceptionAndBooleanObjectKeepLiveNativeWrites) {
     }
 }
 
+TEST(ScriptRuntimeCompat, SharedHelpersUseCallbackOwnersAndRestoreNestedCallers) {
+    auto runtime = CreateSceneRuntimeContext(SceneRuntimeBootstrap {});
+    auto provider = std::make_shared<SceneNode>();
+    auto first = std::make_shared<SceneNode>();
+    auto second = std::make_shared<SceneNode>();
+    runtime->RegisterNode("provider", provider.get());
+    runtime->RegisterNode("first", first.get());
+    runtime->RegisterNode("second", second.get());
+    runtime->RegisterSceneScript(R"JS(
+shared.write = function (value) {
+    thisLayer.origin = new Vec3(value, 0, 0);
+    thisObject.scale = new Vec3(value);
+};
+)JS", "provider");
+    runtime->RegisterSceneScript(R"JS(
+export function init() {
+    thisLayer.on('nested', function () {
+        shared.write(7);
+        throw new Error('caught by caller');
+    });
+    engine.on('cursorDown', function () { shared.write(13); });
+    engine.setTimeout(function () { shared.write(11); }, 50);
+}
+)JS", "first");
+    runtime->RegisterSceneScript(R"JS(
+export function init() {
+    try { thisScene.getLayer('first').emit('nested'); } catch (_) {}
+    shared.write(9);
+}
+)JS", "second");
+
+    runtime->Tick(0.0);
+    EXPECT_FLOAT_EQ(provider->Translate().x(), 0.0f);
+    EXPECT_FLOAT_EQ(first->Translate().x(), 7.0f);
+    EXPECT_FLOAT_EQ(second->Translate().x(), 9.0f);
+    EXPECT_FLOAT_EQ(first->Scale().x(), 7.0f);
+    EXPECT_FLOAT_EQ(second->Scale().x(), 9.0f);
+    runtime->Tick(0.06);
+    EXPECT_FLOAT_EQ(first->Translate().x(), 11.0f);
+    EXPECT_FLOAT_EQ(second->Translate().x(), 9.0f);
+    runtime->DispatchCursorDown(0);
+    EXPECT_FLOAT_EQ(first->Translate().x(), 13.0f);
+    EXPECT_FLOAT_EQ(second->Translate().x(), 9.0f);
+    EXPECT_FLOAT_EQ(provider->Translate().x(), 0.0f);
+    EXPECT_EQ(runtime->scriptErrorCount(), 0u);
+}
+
 TEST(ScriptRuntimeCompat, SharedCallbacksRetainPerProgramDispatchAndDynamicRegistration) {
     auto runtime = CreateSceneRuntimeContext(SceneRuntimeBootstrap {});
     auto marker = std::make_shared<SceneNode>();
@@ -4218,6 +4396,49 @@ scene.on('update', function() {
     EXPECT_FLOAT_EQ(marker->Translate().y(), 2.0f);
     runtime->Tick(0.0);
     EXPECT_FLOAT_EQ(marker->Translate().x(), 4.0f);
+    EXPECT_EQ(runtime->scriptErrorCount(), 0u);
+}
+
+TEST(ScriptRuntimeCompat, LocalDeclarationsCanShadowContextualHostNames) {
+    ScriptEngine engine;
+    const auto result = EvaluateScalar(engine, R"JS(
+export function update() {
+    const thisLayer = { thisObject: 3 };
+    const thisObject = 4;
+    function sum(thisLayer) { return thisLayer + thisObject; }
+    return sum(thisLayer.thisObject);
+}
+)JS");
+    EXPECT_FLOAT_EQ(result.getFloat(), 7.0f);
+}
+
+TEST(ScriptRuntimeCompat, PromiseContinuationsKeepTheRegisteringProgramContext) {
+    auto runtime = CreateSceneRuntimeContext(SceneRuntimeBootstrap {});
+    auto first = std::make_shared<SceneNode>();
+    auto second = std::make_shared<SceneNode>();
+    runtime->RegisterNode("first", first.get());
+    runtime->RegisterNode("second", second.get());
+    runtime->RegisterSceneScript(R"JS(
+shared.write = function (value) { thisObject.origin = new Vec3(value, 0, 0); };
+export function init() {
+    const pending = new Promise(function (resolve) { shared.resolve = resolve; });
+    pending.then(function () { shared.write(21); });
+    (async function () {
+        await Promise.resolve();
+        shared.write(17);
+    })();
+}
+)JS", "first");
+    runtime->RegisterSceneScript(R"JS(
+export function init() { engine.setTimeout(function () { shared.resolve(); }, 50); }
+)JS", "second");
+
+    runtime->Tick(0.0);
+    EXPECT_FLOAT_EQ(first->Translate().x(), 17.0f);
+    EXPECT_FLOAT_EQ(second->Translate().x(), 0.0f);
+    runtime->Tick(0.06);
+    EXPECT_FLOAT_EQ(first->Translate().x(), 21.0f);
+    EXPECT_FLOAT_EQ(second->Translate().x(), 0.0f);
     EXPECT_EQ(runtime->scriptErrorCount(), 0u);
 }
 
@@ -4296,6 +4517,31 @@ TEST(ScriptRuntimeCompat, RotatedAnchoredLayerTurnsAboutItsAnchor) {
     runtime->Tick(0.0);
     EXPECT_TRUE(NodePointInScene(*node, 10, -5).isApprox(linalg::Vector3f(100, 50, 0)));
     EXPECT_TRUE(node->Translate().isApprox(linalg::Vector3f(110, 30, 0)));
+}
+
+TEST(ScriptRuntimeCompat, CopiedAlignedImagesKeepTheirChildOriginWhenEdited) {
+    Scene scene;
+    auto runtime = MakeRuntimeWithScene(scene);
+    auto source = std::make_shared<SceneNode>();
+    source->SetName("source");
+    runtime->RegisterNode("source", source.get());
+    runtime->RegisterNodeSize("source", {20,10});
+    ASSERT_TRUE(runtime->SetNodeAnchorAlignment("source", "bottom", {100,50,0}));
+    runtime->RegisterLayerTemplate("models/aligned.json", source, {20,10});
+    const auto copy = runtime->CreateLayerFromTemplate("models/aligned.json", "");
+    ASSERT_FALSE(copy.empty());
+    EXPECT_EQ(runtime->NodeTranslate(copy), linalg::Vector3f(100,50,0));
+    ASSERT_EQ(scene.sceneGraph->GetChildren().size(), 1u);
+    auto node = scene.sceneGraph->GetChildren().front();
+    auto child = std::make_shared<SceneNode>();
+    child->SetTranslate({2,4,0});
+    node->AppendChild(child);
+    ASSERT_TRUE(runtime->SetNodeScale(copy, {2,3,1}));
+    ASSERT_TRUE(runtime->SetNodeTranslate(copy, {200,100,0}));
+    child->UpdateTrans();
+    EXPECT_TRUE(child->ModelTrans().col(3).head<3>().isApprox(linalg::Vector3d(204,112,0),1e-6));
+    EXPECT_TRUE(runtime->NodeTransformMatrix(copy).col(3).head<3>().isApprox(
+        linalg::Vector3d(200,115,0),1e-6));
 }
 
 // Workshop 2850003448 builds a ring visualizer: every bar is aligned 'top',
@@ -4487,7 +4733,7 @@ TEST(ShaderValueUpdaterCompat, EmptyPuppetPosesDoNotEmitBoneUniforms) {
         data.puppet_layer = layer;
         updater.SetNodeData(node.get(), data);
         std::vector<std::string> names;
-        updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, const ShaderValue& value) {
+        updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, std::span<const float> value) {
             names.emplace_back(name);
             if (name == "g_Time") {
                 ASSERT_EQ(value.size(), 1u);
@@ -4503,7 +4749,7 @@ TEST(ShaderValueUpdaterCompat, EmptyPuppetPosesDoNotEmitBoneUniforms) {
     data.puppet_layer = WPPuppetLayer { asset };
     updater.SetNodeData(node.get(), data);
     std::vector<std::string> names;
-    updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, const ShaderValue& value) {
+    updater.UpdateUniforms(node.get(), sprites, [&](std::string_view name, std::span<const float> value) {
         names.emplace_back(name);
         if (name == "g_Bones") {
             ASSERT_EQ(value.size(), 16u);
@@ -4888,6 +5134,27 @@ export function update(value) {
   // methods are not enumerable: only the components are
   var keys = []; for (var key in new Vec3(1, 2, 3)) keys.push(key);
   check('enumerable', keys.join(',') === 'x,y,z');
+  return 1;
+}
+)JS");
+    EXPECT_SCRIPT_PASSES(run);
+}
+
+TEST(ScriptRuntimeCompat, NumericVectorConstructionPreservesLanesAndInheritedSetters) {
+    const auto run = RunUpdateOnce(std::string(kCheckHelpers) + R"JS(
+export function update() {
+  var v = new Vec4(-0, 2, NaN);
+  check('lanes', Object.is(v.x, -0) && v.y === 2 && Number.isNaN(v.z) && Number.isNaN(v.w));
+  check('two numbers', new Vec4(1, 2).toString() === '1 2 0 0');
+  check('missing argument', new Vec4(undefined, 2, 3, 4).toString() === '0 0 0 0');
+  var writes = [];
+  class Derived extends Vec3 {}
+  for (const key of ['x', 'y', 'z']) {
+    Object.defineProperty(Derived.prototype, key, { set(v) { writes.push(key, v); } });
+  }
+  new Derived(2, 3);
+  new Derived();
+  check('order', writes.join(' ') === 'x 2 y 3 z 0 x 0 y 0 z 0');
   return 1;
 }
 )JS");
@@ -5913,7 +6180,7 @@ struct SpriteSheetScene {
     // The frame the sheet shows after the renderer draws `seconds` more of it.
     int Draw(double seconds) {
         scene.frameTime = seconds;
-        updater.UpdateUniforms(node.get(), sprites, [](std::string_view, const ShaderValue&) {});
+        updater.UpdateUniforms(node.get(), sprites, [](std::string_view, std::span<const float> ) {});
         return sprites.at(0).CurFrameIndex();
     }
 
@@ -6195,6 +6462,20 @@ export function cursorClick(event) { thisScene.getLayer('target').visible = fals
     runtime->DispatchCursorFrameEvents(true);
     runtime->Tick(0.01);
     EXPECT_TRUE(target->Visible()) << "a layer that is not solid hears no click";
+}
+
+TEST(ScriptVideo, RegisteringAnotherLayerKeepsTheSharedVideoClock) {
+    Scene scene;
+    auto runtime = MakeRuntimeWithScene(scene);
+    runtime->RegisterNodeVideoTexture("first", "shared.mp4", 3.0);
+    ASSERT_TRUE(runtime->SetNodeVideoTextureCurrentTime("first", 2.5));
+    runtime->Tick(2.0);
+    const auto before = runtime->ResolveVideoPlaybackState("shared.mp4", 0.0);
+    runtime->RegisterNodeVideoTexture("second", "shared.mp4", 3.0);
+    EXPECT_DOUBLE_EQ(runtime->NodeVideoTextureDuration("second"), 3.0);
+    EXPECT_DOUBLE_EQ(runtime->ResolveVideoPlaybackState("shared.mp4", 0.0).scene_elapsed_seconds,
+                     before.scene_elapsed_seconds);
+    EXPECT_DOUBLE_EQ(runtime->NodeVideoTextureCurrentTime("second"), 1.5);
 }
 
 // A layer's video texture (we_ss_reg_VideoTexture 0x140214050, decompiles/A-7i.md): `loop`
@@ -7381,7 +7662,7 @@ TEST(ScriptRuntimeCompat, ParallaxDepthKeepsChildValuesWhileParentWritesMoveThei
         fixture.updater.InitUniforms(&node,[](std::string_view name){return name=="g_ModelMatrix";});
         sprite_map_t sprites;
         ShaderValue value;
-        fixture.updater.UpdateUniforms(&node,sprites,[&](std::string_view name,const ShaderValue& v){
+        fixture.updater.UpdateUniforms(&node,sprites,[&](std::string_view name,std::span<const float> v){
             if (name=="g_ModelMatrix") value=v;
         });
         EXPECT_EQ(value.size(),16u);
@@ -7454,7 +7735,7 @@ struct ParallaxCardScene {
         updater.InitUniforms(&node, [](std::string_view name) { return name == "g_ModelMatrix"; });
         sprite_map_t sprites;
         ShaderValue  value;
-        updater.UpdateUniforms(&node, sprites, [&](std::string_view name, const ShaderValue& v) {
+        updater.UpdateUniforms(&node, sprites, [&](std::string_view name, std::span<const float> v) {
             if (name == "g_ModelMatrix") value = v;
         });
         node.UpdateTrans();

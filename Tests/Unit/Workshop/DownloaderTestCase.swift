@@ -93,14 +93,20 @@ class DownloaderTestCase: XCTestCase {
           [ "$(cat ssfn123456)" = "machine-token" ] || exit 84
           [ "$(cat "$homeconfig")" = "home-token:$account" ] || exit 87
           source=cached
-          if [ "$mode" = terminal ]; then
-              printf 'FAILED (Invalid cached credentials)\\n'
-              exit 1
-          fi
-          if [ "$mode" = fallback ]; then
-              printf 'Warning (invalid cached credentials)\\n'
-              source=fresh
-          fi
+          printf 'Logging in using cached credentials\\n'
+          case "$mode" in
+              denied)
+                  printf 'Logging in user %s to Steam Public...ERROR (Access' "$account"
+                  sleep 0.4
+                  printf ' Denied)\\nUnloading Steam API\\n'
+                  exit 1 ;;
+              terminal)
+                  printf 'FAILED (Invalid cached credentials)\\n'
+                  exit 1 ;;
+              fallback)
+                  printf 'Warning (invalid cached credentials)\\n'
+                  source=fresh ;;
+          esac
       fi
       if [ "$source" = fresh ]; then
           printf 'password: '
@@ -183,7 +189,7 @@ class DownloaderTestCase: XCTestCase {
     try Data(mode.utf8).write(to: root.appendingPathComponent("session-mode"))
   }
 
-  func authenticate(_ downloader: WorkshopDownloader, guardCode: Bool = true) async throws {
+  func authenticate(_ downloader: any WorkshopDownloadWorker, guardCode: Bool = true) async throws {
     do {
       try await waitUntil { downloader.prompt == .password || !downloader.isRunning }
       guard downloader.prompt == .password else {

@@ -3771,6 +3771,80 @@ TEST(Renderers, RandomFrameDropsTheSheetBlendFromTheShaderWhateverTheFileAsks) {
     EXPECT_FALSE(defaults(R"(,"flags":2)").count("g_ProbeBlend")) << "the file's own no-blending flag";
 }
 
+// Changing the GPU stride must preserve every attribute a sprite shader can read.
+namespace {
+
+struct ScopedCompactSpritesEnv {
+    std::optional<std::string> previous;
+
+    ScopedCompactSpritesEnv() {
+        if (const char* current = std::getenv("WALLPAPER_MACHINE_COMPACT_SPRITES")) previous = current;
+        ::setenv("WALLPAPER_MACHINE_COMPACT_SPRITES", "1", 1);
+    }
+
+    ~ScopedCompactSpritesEnv() {
+        if (previous) ::setenv("WALLPAPER_MACHINE_COMPACT_SPRITES", previous->c_str(), 1);
+        else ::unsetenv("WALLPAPER_MACHINE_COMPACT_SPRITES");
+    }
+};
+
+ParticleScene BuildSpritePaddingScene(bool thick, const std::string& name, bool wide) {
+    const std::string type     = wide ? "vec4" : "vec2";
+    const std::string vertex   = "attribute " + type + " " + name +
+                                 ";\nvarying vec2 v_TexCoord;\nvoid main(){ v_TexCoord=" + name +
+                                 ".xy; gl_Position=" + (wide ? name : "vec4(" + name + ",0,1)") + ";}";
+    const std::string renderer = thick ? "spritetrail" : "sprite";
+    return ParticleScene({ { "/particle.json", ParticleFile(kThreeInABurst,
+                                                            R"("maxcount":8,"renderer":[{"name":")" + renderer + R"("}])") },
+                           { "/shaders/genericimage.vert", vertex } },
+                         OneParticleObject());
+}
+
+void CheckSpritePaddingRows(const SceneVertexArray& array, bool wide) {
+    const auto offsets  = array.GetAttrOffsetMap();
+    const auto texcoord = offsets.at(std::string(WE_IN_TEXCOORDVEC4)).offset / sizeof(float);
+    const auto angles   = offsets.at(std::string(WE_IN_TEXCOORDC2)).offset / sizeof(float);
+    for (unsigned i = 0; i < 12; ++i) {
+        const auto* row = array.Data() + i * array.OneSize();
+        const unsigned corner = i % 4;
+        EXPECT_FLOAT_EQ(row[texcoord], corner == 1 || corner == 2 ? 1.f : 0.f);
+        EXPECT_FLOAT_EQ(row[texcoord + 1], corner < 2 ? 1.f : 0.f);
+        if (! wide) continue;
+        EXPECT_FLOAT_EQ(row[3], 0.f);
+        EXPECT_FLOAT_EQ(row[angles + 2], 0.f);
+        EXPECT_FLOAT_EQ(row[angles + 3], 0.f);
+    }
+}
+
+void CheckSpritePaddingCase(bool thick, const std::string& name, bool wide) {
+    SCOPED_TRACE(testing::Message() << name << " wide=" << wide << " thick=" << thick);
+    ScopedCompactSpritesEnv compact_env;
+    ParticleScene scene = BuildSpritePaddingScene(thick, name, wide);
+    ASSERT_NE(scene.scene, nullptr);
+    scene.Step(2);
+    auto* mesh = scene.Sub().Mesh();
+    ASSERT_NE(mesh, nullptr);
+    const auto& array = mesh->GetVertexArray(0);
+    ASSERT_EQ(mesh->GetIndexArray(0).DrawIndexCount(), 18u);
+    ASSERT_EQ(array.GetOption(WE_CB_THICK_FORMAT), thick);
+    const auto words = thick ? 20u : 16u;
+    EXPECT_EQ(array.OneSize(), wide ? words : words - 3u);
+    CheckSpritePaddingRows(array, wide);
+}
+
+} // namespace
+
+// Unknown inputs read from offset zero, so a four-component fallback also observes padding.
+TEST(SpriteGeometry, PacksThinAndThickSpritesOnlyWhenPaddingCannotBeFetched) {
+    for (bool thick : { false, true }) {
+        for (const std::string name : { "a_Position", "a_TexCoordC2", "a_Custom" }) {
+            for (bool wide : { false, true }) {
+                CheckSpritePaddingCase(thick, name, wide);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Rope geometry
 // ---------------------------------------------------------------------------
@@ -4119,7 +4193,7 @@ TEST(Renderers, APerspectiveParticleReadsTheEyeTwoThousandUnitsOutWhateverTheLen
             std::array<float, 3> eye { 0.0f, 0.0f, 0.0f };
             sprite_map_t         sprites;
             updater->UpdateUniforms(node, sprites,
-                                    [&](std::string_view name, const ShaderValue& value) {
+                                    [&](std::string_view name, std::span<const float> value) {
                                         if (name == "g_EyePosition") eye = { value[0], value[1], value[2] };
                                     });
             return eye;
@@ -5936,7 +6010,7 @@ std::array<linalg::Vector3f,3> ReadRendererOrientation(nlohmann::json renderer,
         return name=="g_OrientationRight" || name=="g_OrientationUp" || name=="g_OrientationForward";
     });
     sprite_map_t sprites;
-    updater.UpdateUniforms(node,sprites,[&](std::string_view name,const ShaderValue& value){
+    updater.UpdateUniforms(node,sprites,[&](std::string_view name,std::span<const float> value){
         const int index=name=="g_OrientationRight"?0:name=="g_OrientationUp"?1:name=="g_OrientationForward"?2:-1;
         if(index>=0 && value.size()==3) basis[static_cast<std::size_t>(index)]={value[0],value[1],value[2]};
     });
@@ -6033,7 +6107,7 @@ TEST(ParticleOrientation, RenderersSharingParticlesKeepIndependentAxes) {
         updater.InitUniforms(nodes[index],0,[](std::string_view name){return name=="g_OrientationForward";});
         sprite_map_t sprites;
         bool written = false;
-        updater.UpdateUniforms(nodes[index],sprites,[&](std::string_view name,const ShaderValue& value){
+        updater.UpdateUniforms(nodes[index],sprites,[&](std::string_view name,std::span<const float> value){
             if(name=="g_OrientationForward" && value.size()==3) {
                 forward[index]={value[0],value[1],value[2]}; written=true;
             }

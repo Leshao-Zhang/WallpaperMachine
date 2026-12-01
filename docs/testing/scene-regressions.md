@@ -189,12 +189,14 @@ Playback, backend, host and startup areas are in
     leaves `parallaxDepth` out has depth (1, 1). A layer under a depth-0 group does
     not move. 3D scenes use each layer's own distance from the camera.
   - A pass parallax moves is reported as following the cursor (`kParallax`),
-    judged for the camera the pass draws through: static reuse redraws its
-    target, and an on-demand scene wakes for the pointer. A layer drawn into a
-    composite through its layer-local camera is not moved, so that composite stays
+    judged for the camera the pass draws through: static reuse folds its
+    parallax position and model displacement into the per-frame sample so the
+    target is reused while stationary and redrawn whenever parallax moves, and
+    an on-demand scene wakes for the pointer and keeps ticking until eased
+    parallax converges to the cursor target. A layer drawn into a composite
+    through its layer-local camera is not moved, so that composite stays
     reusable (`LayerTextureReference.AReferencedLayerIsItsCardWhereverTheSceneShowsIt`
-    in `layer_texture_reference_test`). What this costs is under
-    [Known limitations](renderer.md#known-limitations).
+    in `layer_texture_reference_test`).
   - A text layer is a parallax layer like any other: Wallpaper Engine's draw loop
     adds the offset to every object it draws, text included. A text layer its own
     card draws straight onto the scene (no effects, so no pass carries its depth)
@@ -516,6 +518,32 @@ Playback, backend, host and startup areas are in
 
 ## Scene scripts and property bindings
 
+- **Interactive layer handoff** — `InteractiveLayerState.*` in `scenescript_behavior_test`
+  runs a click-driven fade to completion, then applies the resulting visibility and alpha
+  to a second scene by authored layer ID. It checks switching back, leaves unrelated animation
+  alone, and rejects invalid or oversized snapshots without partially changing the target.
+  The [lock screen and screen saver](../features/lock-screen.md#scene-renderer) use this
+  handoff without delivering pointer input to the extension.
+
+- **Shared helper caller context** —
+  `TextScripts.SharedListenerConstructorsCaptureTheRegisteringTextLayer` in
+  `text_object_behavior_test` keeps two timer-driven captions updating independently
+  through a shared listener constructor, while an explicitly saved layer reference
+  still targets its original layer. In `script_runtime_compat_test`,
+  `SharedHelpersUseCallbackOwnersAndRestoreNestedCallers` covers timers, registered
+  events, nested dispatch and exception restoration;
+  `PromiseContinuationsKeepTheRegisteringProgramContext` covers immediate async
+  continuation and a Promise resolved by another script;
+  `NestedTemplateAsyncBodiesKeepTheirOwnLayer` checks that an async template
+  script changes its own layer and object, not its loader's, whether loading
+  starts in an update or a Promise callback; and
+  `LocalDeclarationsCanShadowContextualHostNames` preserves ordinary lexical
+  shadowing. A Wallpaper Engine probe
+  confirms that shared functions/constructors see the calling layer, a saved
+  reference stays saved, timers and Promise handlers see their registering layer,
+  and an ordinary cross-script callback sees its caller. The reported clock now
+  replaces its authored placeholders with a live date, time and weekday.
+
 - **Custom ModelData geometry** — `ScriptModelData.*` and
   `ModelDataGeometry.*` in `scenescript_behavior_test` exercise typed-array offsets,
   exact UInt16 triangle counts, shared updates, dynamic-buffer checks, replacement
@@ -587,14 +615,21 @@ All in `script_runtime_compat_test` and `scene_schema_tests` unless noted.
     and all of them follow the name once a property document supplies it.
   - `ScriptEffectObject.*`: `thisObject.visible` of an effect script, written from
     `init`, `update` and a media handler, switches that effect only (also where a
-    property hid the layer, and with two effects on a layer).
+    property hid the layer, and with two effects on a layer); a script on an effect's
+    shader constant (including handler-only scripts without `update` and shared event
+    listeners capturing `thisObject`) receives that effect as `thisObject` and reads/writes
+    material properties directly (`thisObject.flag`, `tint`, `scale`, `dir` with `rad2deg`)
+    without touching the layer; a particle `instanceoverride` script receives
+    `thisLayer.instance` as `thisObject`; and a handler-only `parallaxDepth` script
+    receives a `Vec2` even when also bound to a scalar slider property.
   - `ScriptKeyedSettingObject.*`: `thisObject.getAnimation()` with no name is a keyed
     constant's own animation (the layer's slide does not play); a named lookup still
     finds the layer's animation; a setting without a timeline finds the layer's first
     unnamed one; a keyed constant whose script exports no `update` rests on its first
     key and plays to its last when the script's `init` or `mediaThumbnailChanged`
     handler calls `play()` (it stayed on the first key, so a cover cross-fade left the
-    previous cover over the current one).
+    previous cover over the current one); and a keyed effect constant still forwards
+    direct effect property writes (`thisObject.tint = ...`) to the effect.
   - `ScriptStartUp.*`, `ScriptInitResult.*`: all `init`s, then all first notices, then
     `update`, in layer order, every tick (a group's transform script made after every layer
     still updates before a later layer's script that reads what it published); a notice may call what a later layer's `init` set up through
@@ -942,6 +977,14 @@ All in `script_runtime_compat_test` and `scene_schema_tests` unless noted.
   `getVideoTexture().isPlaying()` reflects shared runtime pause/play state, so
   scripts that hide a layer during init can reveal it during update; `Vec*.mix`
   and `MediaPlaybackEvent` constants are available.
+  `VideoInput.LayerScriptsKnowTheVideoDurationBeforeTheyInitialize`
+  (`scene_video_input_test`) parses generated video files both loose and embedded
+  in a texture: the script caches the real duration during `init`, can reveal
+  its initially hidden layer, and seeking wraps at that duration. It failed with
+  a zero duration and a permanently hidden layer before the metadata was passed
+  into the runtime. `ScriptVideo.RegisteringAnotherLayerKeepsTheSharedVideoClock`
+  (`script_runtime_compat_test`) checks that a second layer gets the same duration
+  without resetting the first layer's advancing clock.
 - **A scene with no player hears no media event** — `scenescript_media_event_smoke`:
   `SceneScriptMediaEventSmoke.ASceneWithNoPlayerHearsNoMediaEvent` (no handler of the
   five runs over two ticks) and `.ARealEventIsDeliveredOnceTheSettingIsOn`;
@@ -962,6 +1005,13 @@ All in `script_runtime_compat_test` and `scene_schema_tests` unless noted.
   way up leaves a button that shrinks while held, or a press dragged off the
   desktop, latched for good. A layer that did not take the press hears a release
   only under the cursor, and a scene-wide script hears one from anywhere.
+- **Replacing shared script state** —
+  `ScriptRuntimeCompat.ReplacingSharedStateReachesExistingAndNewPrograms` replaces
+  `shared` at script initialization and again in a media event, then checks that
+  text scripts created before and after the replacement read the new state.
+  A generated Wallpaper Engine probe with two origin scripts confirms that both
+  read an object assigned by one of them. Issue #216's media panel and audio bars
+  use the same assignment to initialize their visibility switch.
 - **Creating layers from scripts** — SceneScript creation tests cover independent
   cloned layers, owner-local cached factories, bounded authored pools and lazy
   template loading. A script imported from the Workshop declares
@@ -2179,6 +2229,9 @@ texture entrances are not decoded-image or native-rendering evidence.
   three-quarter scale rounds rather than truncates, returning to full scale
   restores the exact size) without changing 2D canvas behavior; a perspective
   raster follows the surface without changing the canvas fallback.
+  `LayerComposite.AnEffectPlacesAFileTextureAtItsAuthoredSizeAtEveryRenderScale`
+  checks that a 64×32 inset keeps its edges on a 128×96 card at 100%, 75%
+  and 50%, while the shader's texel uniform follows the smaller buffer.
 - **2D scene resolution** — `RasterResolution.*` in `render_scale_test` (the
   sizing every backend shares): Canvas mode ignores the display completely and
   keeps the numbers `RenderScale.*` pins; Display mode makes the default target
@@ -2760,7 +2813,7 @@ texture entrances are not decoded-image or native-rendering evidence.
   the framed scene through the poster path against the same scene drawn whole
   (`SetSdrFramingOverrideForTests` forces either): Fill with and without bloom (only
   bloom's reach across the window's edge differs), an odd crop offset, Stretch, Fit,
-  Fit with blurred backdrop and original size sizing the targets again before their
+  Fit with blurred backdrop, Fill with blurred backdrop and original size sizing the targets again before their
   first draw, and zoom, pan and flip moving the window, sizing it at most once.
   `.IsOffByDefaultAndARunningSceneTakesTheSettingAtItsNextFrame` keeps the setting off
   until it is turned on, frames a running scene at its next frame, and turned off again
@@ -2909,14 +2962,15 @@ texture entrances are not decoded-image or native-rendering evidence.
   the animation never reaches the next frame. `sprite_animation_test` checks
   elapsed time across cadences and long loops.
 
-- **Fit with blurred backdrop** — `backdrop_geometry_test` and `backdrop_scene_test`. The
-  mode's picture, position, scale factor and pointer mapping are Fit's; the room around
-  it holds a darker, blurred copy of the same live picture, drawn only into the bands
-  the picture leaves, so the picture's bytes are Fit's. The copy exists only while a
-  composition has room for it (a one-pixel gap is none), costs no extra scene pass,
-  and moves neither with the picture's position nor with its scale factor. A frame that
-  repeats the picture repeats the copy and is skipped; the key that decides it must
-  keep its capacity.
+- **Blurred backdrop scaling modes (Fit and Fill)** — `backdrop_geometry_test` and
+  `backdrop_scene_test`. `FIT_BLURRED` (4) and `FILL_BLURRED` (5) match Fit's or Fill's
+  picture, position, scale factor and pointer mapping; any room around the picture (always
+  absent for `FILL_BLURRED` at scale >= 1, opened when scaled down below 1) holds a darker,
+  blurred copy of the same live picture, drawn only into the bands the picture leaves, so
+  the picture's bytes match Fit or Fill. The copy exists only while a composition has room
+  for it (a one-pixel gap is none), costs no extra scene pass, and moves neither with the
+  picture's position nor with its scale factor. A frame that repeats the picture repeats
+  the copy and is skipped; the key that decides it must keep its capacity.
 - **An alias slot reads transparent black outside its target** —
   `MetalSceneDraw.AnAliasSlotReadsTransparentBlackOutsideItsTarget`. A material slot that
   names an `_alias_*` texture (Wallpaper Engine has one, `_alias_lightCookie`) samples its
@@ -2928,6 +2982,26 @@ texture entrances are not decoded-image or native-rendering evidence.
   never the border).
 
 ## Alpha compositing
+
+- **Puppet clipping-mask draw order (direct and effect-bearing)** —
+  `MdlGeometry.MaskedPartsDrawRightAfterTheirHighestMaskSourceInPartOrder`,
+  `MetalSceneDraw.APuppetEffectPreservesClippingWhenDrawingTheProcessedPicture`,
+  `MetalSceneDraw.AClippedPuppetPartDrawsAfterItsMaskSourceAndBeforeLaterPartsBothDirectlyAndWithEffects`,
+  `MetalSceneDraw.AClippedPuppetPartDrawsAtItsMaskAnchorBeforeInterveningUnclippedParts`,
+  and `MetalCapability.AnUnusedSkinnedSlotOnAMaskedPuppetWithANestedMultiplyQuadIsAccepted`.
+  Wallpaper Engine 2.8.0.42 draws direct and effect-bearing masked puppets in the same
+  order: unclipped parts draw in ascending part order, and each mask's clipped parts
+  draw right after the highest valid part index in `part_ids_b` across that mask's
+  enclosing chain, sorted in ascending clipped part order at each anchor (verified
+  across 28 probe configurations covering direct/effect parity, clipped parts before
+  and after mask sources, unsorted multi-part sources, multi-mask anchor ties, shared
+  mask reuse, and nested masks). Sorting clipped parts strictly in authored part order
+  hid clipped parts whose index preceded their opaque mask source (e.g. iris before
+  sclera), while grouping all clipped parts at the end drew them over later foreground
+  parts (e.g. eyelashes/sparkles on direct puppets). Reusing the mask target across
+  identical mask coverage leaves unused skinned slots on multi-slot meshes, which the
+  Metal capability check ignores rather than validating against an unskinned nested
+  multiply quad.
 
 - **Nested puppet masks and the multiply blend** — Wallpaper Engine's device keeps four more
   blend flags (`sub_14009B070` 0x80, `sub_14009B0A0` 0x20, `sub_14009B0D0` 0x40,
@@ -2942,8 +3016,8 @@ texture entrances are not decoded-image or native-rendering evidence.
   `PuppetSlots.ANestedMaskIsMultipliedIntoItsEnclosingMask`,
   `RenderGraph.aMaskSubmeshThatClearsItsTargetIsDrawnOntoAClearedTarget`). WE's masks are R8
   (`sub_1401AADB0` format 9), so the multiply's sample reads alpha 1 and the mask becomes
-  mask.r × intermediate.r, 0 wherever either is empty; our four-channel masks get the same by
-  the multiply pass writing (red, 0, 0, 1). On the GPU, a nested mask over two half-red masks
+  mask.r × intermediate.r, 0 wherever either is empty. Native SDR masks use R8. The
+  multiply pass supplies the same sample alpha for four-channel mask targets. On the GPU, a nested mask over two half-red masks
   leaves 64/255 where both cover and nothing elsewhere, and a second unnested mask keeps none of
   the first one's shape (`MetalSceneDraw.ANestedPuppetMaskIsTheProductOfItsMasks`,
   `MetalSceneDraw.EachPuppetMaskStartsFromAClearedTarget`).
@@ -2965,8 +3039,15 @@ texture entrances are not decoded-image or native-rendering evidence.
   with RGBA writes (`sub_1401ECB20`, `sub_140207B50`); a layer's own picture into the
   composite another layer samples keeps `As + Ad*(1-As)`, because Wallpaper Engine's
   composite is that layer's first chain buffer (`sub_1401EA500`). The write mask is RGB
-  unless a pass asks for alpha: `alphawriting: enabled`, alpha MAX, or any draw into a
-  layer or chain buffer; `alphawriting: disabled` keeps RGB. The GPU test rebuilds the
+  unless a pass asks for alpha: `alphawriting: enabled`, alpha MAX, or a draw into a
+  layer or chain buffer; `alphawriting: disabled` keeps RGB unless alpha MAX is active.
+  A closing effect redirected from the scene into a copying
+  composition keeps the scene's default RGB write mask.
+  `LayerComposite.AProcessedChildPreservesTheAlphaOfACopiedBackground` reads back
+  the composition after a half-alpha card: the plain child leaves 96 and 191 over
+  destination alpha 64 and 255, while the child with a pass-through effect leaves
+  64 and 255, as in Wallpaper Engine 2.8.0.42. The layer's own sampled composite
+  and a puppet's mask targets still store alpha. `AlphaProbeCellsMatchWallpaperEngine` rebuilds the
   cells of Wallpaper Engine's alpha probe and reads them against its frame
   (`artifacts/we-render-re/probe-shots/alpha-1.png`): two half children of a
   no-copybackground compose layer stand at 128 (source-over gave 192), one and two
@@ -3373,9 +3454,15 @@ texture entrances are not decoded-image or native-rendering evidence.
   target dimensions; comparing two equally wrong renders cannot pass it. These cases
   failed when the text binding forced every FBO's scale to one, and when Metal resolved
   a bound target from its parent's previous physical size before scaling that parent.
-  `.ACardPastTheBufferLimitIsCutOffToIt` there (formerly `.OversizedTextEffectClipsFinalMeshToBoundedTarget`) keeps the
-  one clamp that is left: a card past 4096 texels on a side, which Wallpaper Engine has no
-  limit for, is drawn into buffers cut to 4096. `MetalSceneDraw.AnEffectsUvOffsetIsAFractionOfTheCard` puts a layer
+  `TextEffectChain.CardsBetween4096AndTheGpuLimitKeepTheirFullEffectBuffers` and
+  `MetalSceneDraw.ATallOrWideTextLayerBeyond4096TexelsDrawsItsEndsThroughAnEffect` pin the
+  Wallpaper Engine probe `probetext-extent` rule: Wallpaper Engine allocates a text effect
+  chain's buffers at the exact card extent past 4096 up to the GPU's 16384 2D texture limit
+  (2097×294, 5526×524, 9260×754 and 14231×1022 kept exact card texels without clipping, while
+  20034×1280 failed past 16384), so high-point-size scaled-down captions and dates draw
+  unclipped on both axes; `.ACardPastTheBufferLimitIsCutOffToIt` keeps the clamp at 16384
+  (`kTextEffectExtentLimit`, with Metal also capping any non-screen-bound target to the
+  device's `MaxTextureDimension`). `MetalSceneDraw.AnEffectsUvOffsetIsAFractionOfTheCard` puts a layer
   through an effect that reads its input 0.25 along, across and down, and requires the text
   to move by a quarter of the card's width, and up by a quarter of its height (`v` runs
   from the top), within 1.5 pixels; with buffers sized from the canvas the
@@ -3651,6 +3738,16 @@ texture entrances are not decoded-image or native-rendering evidence.
 
 ## Animation and puppets
 
+- **A directly drawn puppet on a padded image** — `MaterialContracts.DirectPuppetSamplesThePictureWithinStoredTexturePadding`
+  checks the bound picture on a single mesh, with and without stored padding and
+  with either setting of the model's `nopadding` flag. On issue #261's fixed closed-eye frame,
+  removing the brow layer changed the reference face but not one pixel of the old
+  Metal render: its mesh addressed the transparent padding. Separate material slots
+  keep their own extents (`MaterialContracts.IndependentPuppetSlotsUseTheirOwnTextureExtents`),
+  a four-lane UV keeps its second pair (`MdlGeometry.PicturePaddingScalesOnlyThePrimaryPairOfAWideTextureCoordinate`),
+  and an effect's closing mesh does not crop the picture again
+  (`MaterialContracts.AuthoredStorageControlsCardAndFlatPuppetUVs`).
+
 - **Bone opacity** — `PuppetBoneAlpha.CurvesAreSampledAndMixedWithTheOpaqueRestPose`
   (`puppet_pose_tests`: a curve sampled between frames, a half blend leaving half to the
   opaque rest pose, a hidden layer fading nothing; the combo itself follows the first mesh's
@@ -3906,6 +4003,18 @@ texture entrances are not decoded-image or native-rendering evidence.
   animation sample, preserving initially collapsed eyelids and authored
   rotations. Synthetic regressions cover declaration order, animated
   translation/rotation/scale, repeated same-time samples and local edits.
+  `PuppetAttachmentLayers.ImageAlignmentDoesNotMoveChildrenOrBoneAttachments`
+  and `.AnAlignedAttachedImageKeepsItsBoneFrameForGrandchildren` cover static
+  and live parsing: centre/top/bottom alignment moves the image while ordinary
+  children, bone attachments and grandchildren retain the parent's authored
+  frame. A Wallpaper Engine 2.8.0.42 probe established this by comparing
+  ordinary markers and bone-attached markers under all three alignments.
+  `ScriptAttachments.AlignedParentEditsKeepAttachmentQueriesAndChildrenInTheSameFrame`
+  covers live origin/scale/rotation/alignment changes and unknown-attachment
+  fallback. `AnchoredTransform.ChildrenFollowAnimatedOriginScaleAndAnglesWithoutTheAlignmentOffset`
+  covers timelines; `ScriptRuntimeCompat.CopiedAlignedImagesKeepTheirChildOriginWhenEdited`
+  covers copied layers and later edits. These reuse the existing child frame,
+  updating it only when transform inputs change.
 - **Scalar material timelines** preserve paused first keys and authored Bezier
   handles; SceneScript named animation controls drive play, replay, pause, stop,
   seek and rate.
@@ -3916,6 +4025,16 @@ Rust regressions in `Renderer/Shader` (`src/*/tests/` for the preprocessor, the 
 converter, the legalizer and the pipeline, and `tests/`) cover these paths with synthetic
 shader sources; the corpus sweeps skip asset-dependent cases with a printed reason.
 
+- **Dot argument conversions (`Renderer/Shader/tests/dot_product.rs`, issue #189)** —
+  `dot_accepts_mixed_vector_widths_and_scalar_arguments` compiles unequal widths,
+  scalars and the nested luminance expression used by fog effects.
+  `dot_uses_leading_components_broadcasts_scalars_and_evaluates_arguments_once`
+  checks GPU results with `WM_SHADER_GPU_PROBES=1`: truncation keeps leading components,
+  scalars broadcast, numeric kinds convert and a function argument runs once.
+  `an_authored_dot_overload_keeps_its_own_behavior` preserves user functions;
+  `converted_dot_arguments_reconvert_unchanged` guards generated GLSL. A 12-cell
+  Wallpaper Engine 2.8.0.42 probe confirms the conversion values. Pipeline revision 11
+  invalidates earlier shader caches.
 - **The dialect's texel fetch, back-buffer and comparison sampling (Wallpaper Engine 2.8.0.42
   prelude, `artifacts/we-parity/decompiles/E-D8.md`)** — `dialect` `vocabulary`
   (`comparison_sampling_reads_a_shadow_sampler_at_level_zero`,

@@ -1,5 +1,4 @@
-# Build the Release app on macOS, prove what was built, and attach its disk image to the
-# tag's GitHub Release.
+# Build the Release app on macOS and publish its verified DMG, ZIP and signed appcast.
 #
 # Called by Version right after it pushes a bump tag, and by Release for hand-pushed
 # tags. Version has to call it directly: a tag pushed with GITHUB_TOKEN never starts
@@ -56,7 +55,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.rehearsal && inputs.ref || inputs.tag }}
 
@@ -68,7 +67,7 @@ jobs:
           sudo xcode-select -s "${xcode}"
           python3 scripts/build.py --compile-app-icon "${RUNNER_TEMP}/app-icon"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: app-icon-${{ inputs.tag }}
           path: ${{ runner.temp }}/app-icon/
@@ -128,12 +127,14 @@ jobs:
             arch: x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
+    outputs:
+      update-format: ${{ steps.format.outputs.name }}
     permissions:
       contents: read
       # Reads this run's jobs and artifacts while it waits for the app icon.
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.rehearsal && inputs.ref || inputs.tag }}
           # Release notes read the commits between this tag and the previous one.
@@ -146,7 +147,30 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: python3 scripts/bump_version.py --spec "${TAG#v}" --apply
 
-      - uses: actions/download-artifact@v4
+      - name: Select the tagged source's update format
+        id: format
+        run: |
+          set -euo pipefail
+          if [ -f scripts/sparkle_release.py ]; then
+            echo "name=sparkle" >> "$GITHUB_OUTPUT"
+          elif grep -Eq 'Sparkle|WALLPAPER_MACHINE_UPDATE_FEED|SUFeedURL|SUPublicEDKey' project.yml App/Resources/Info.plist; then
+            echo "::error::A Sparkle-configured tag is missing its release signing script."
+            exit 1
+          else
+            echo "name=legacy" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the update signing keys and release version
+        if: steps.format.outputs.name == 'sparkle'
+        env:
+          TAG: ${{ inputs.tag }}
+          WALLPAPER_MACHINE_SPARKLE_PRIVATE_KEY: ${{ secrets.WALLPAPER_MACHINE_SPARKLE_PRIVATE_KEY }}
+          WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY: ${{ vars.WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY }}
+        run: |
+          export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
+          python3 scripts/sparkle_release.py preflight --tag "$TAG"
+
+      - uses: actions/download-artifact@v8
         if: ${{ !inputs.rehearsal }}
         with:
           name: release-${{ inputs.tag }}-notes
@@ -154,7 +178,13 @@ jobs:
 
       - name: Bundle the shared changelog
         if: ${{ !inputs.rehearsal }}
-        run: cp "${RUNNER_TEMP}/notes/CHANGELOG.md" CHANGELOG.md
+        # Both builds read the one notes job's copy, and hand it to publish, whose
+        # manifest carries every translation of the section.
+        run: |
+          set -euo pipefail
+          cp "${RUNNER_TEMP}/notes/CHANGELOG.md" CHANGELOG.md
+          mkdir -p "${RUNNER_TEMP}/release"
+          cp "${RUNNER_TEMP}/notes/notes.md" "${RUNNER_TEMP}/notes/CHANGELOG.md" "${RUNNER_TEMP}/release/"
 
       - name: Import the Developer ID certificate and the notary credentials
         # Before the long build, so a missing secret or a key Apple refuses fails in a
@@ -226,11 +256,31 @@ jobs:
           save-object-cache: "false"
           reuse-renderer-build: "true"
 
+      - name: Restore the Release compiler cache
+        if: hashFiles('.github/actions/release-compiler-cache/action.yml') != ''
+        id: compiler
+        continue-on-error: true
+        uses: ./.github/actions/release-compiler-cache
+
       - name: Build
+        env:
+          COMPILER_CACHE: ${{ steps.compiler.outputs.directory }}
+          UPDATE_FORMAT: ${{ steps.format.outputs.name }}
+          WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY: ${{ vars.WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           xcodebuild -version
-          python3 scripts/build.py --configuration Release --no-app-icon
+          args=(--configuration Release --no-app-icon)
+          if [ -n "$COMPILER_CACHE" ]; then
+            args+=(--compiler-cache "$COMPILER_CACHE")
+            echo "Release compiler snapshot: restored." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Release compiler snapshot: cold build." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$UPDATE_FORMAT" = sparkle ]; then
+            args+=(--xcode-setting "WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY=$WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY")
+          fi
+          python3 scripts/build.py "${args[@]}"
 
       - name: Wait for the app icon
         # The icon job started with this one and needs about a minute against this job's
@@ -264,7 +314,7 @@ jobs:
           echo "::error::${ARTIFACT} did not appear within 30 minutes."
           exit 1
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: app-icon-${{ inputs.tag }}
           path: ${{ runner.temp }}/app-icon
@@ -273,20 +323,24 @@ jobs:
         run: python3 scripts/build.py --configuration Release --install-app-icon "${RUNNER_TEMP}/app-icon"
 
       - name: Package
+        env:
+          UPDATE_FORMAT: ${{ steps.format.outputs.name }}
         # Relocates the bundle and signs it with the Developer ID and the hardened runtime,
         # has Apple notarize the app and staples the ticket to it, wraps it in the
         # drag-to-install disk image, signs, notarizes and staples the image, mounts it to
         # check the app's identifier, version, signature, ticket and the Applications link,
         # and only then writes the .sha256 sidecar (docs/build.md).
         run: |
-          python3 scripts/package.py --configuration Release --require-deployment-target \
-            --sign-identity "Developer ID Application" \
-            --notarize "WallpaperMachine Notary" --notary-keychain "${RUNNER_TEMP}/signing.keychain-db"
+          args=(--configuration Release --require-deployment-target --sign-identity "Developer ID Application"
+                --notarize "WallpaperMachine Notary" --notary-keychain "${RUNNER_TEMP}/signing.keychain-db")
+          if [ "$UPDATE_FORMAT" = sparkle ]; then args+=(--sparkle-archive); fi
+          python3 scripts/package.py "${args[@]}"
 
-      - name: Match the disk image to the tag
+      - name: Match the disk image and update ZIP to the tag
         env:
           TAG: ${{ inputs.tag }}
           ARCH: ${{ matrix.arch }}
+          UPDATE_FORMAT: ${{ steps.format.outputs.name }}
         run: |
           set -euo pipefail
           directory="build/Build/Products/Release"
@@ -310,7 +364,9 @@ jobs:
             ls -1 "${directory}"/*.dmg 2>/dev/null || true
             exit 1
           fi
-          cp "${directory}/${name}" "${directory}/${name}.sha256" "${directory}/${name}.metadata.json" "${RUNNER_TEMP}/release/"
+          files=("${directory}/${name}" "${directory}/${name}.sha256" "${directory}/${name}.metadata.json")
+          if [ "$UPDATE_FORMAT" = sparkle ]; then files+=("${directory}/${name%.dmg}.zip"); fi
+          cp "${files[@]}" "${RUNNER_TEMP}/release/"
           {
             echo "### \`${name}\`"
             echo ""
@@ -321,6 +377,25 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Sign and verify the Sparkle archive and appcast
+        # Upstream's appcast describes the Apple silicon ZIP only: its item says
+        # `hardwareRequirements arm64`, so an Intel Mac is offered nothing rather than
+        # an arm64 update. The Intel image ships beside it for manual install.
+        if: steps.format.outputs.name == 'sparkle' && matrix.arch == 'arm64'
+        env:
+          TAG: ${{ inputs.tag }}
+          REHEARSAL: ${{ inputs.rehearsal }}
+          WALLPAPER_MACHINE_SPARKLE_PRIVATE_KEY: ${{ secrets.WALLPAPER_MACHINE_SPARKLE_PRIVATE_KEY }}
+          WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY: ${{ vars.WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
+          assets="${RUNNER_TEMP}/release"
+          notes=(--changelog "${assets}/CHANGELOG.md")
+          if [ "$REHEARSAL" = true ]; then notes=(--rehearsal); fi
+          python3 scripts/sparkle_release.py sign --tag "$TAG" --archive "${assets}/WallpaperMachine-${TAG#v}-arm64.zip" \
+            --output "${assets}/appcast.xml" "${notes[@]}"
+
       - name: Report the C++ object cache
         if: always()
         run: ccache --show-stats
@@ -329,7 +404,7 @@ jobs:
         # scripts/build.py prints only a filtered summary; the full tool output, which
         # names the command that failed and why, is under artifacts/build/.
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-logs-${{ inputs.tag }}-${{ matrix.arch }}
           path: artifacts/build/
@@ -338,7 +413,7 @@ jobs:
 
       - name: Hand the image to publish
         # A rehearsal's image is kept for a few days to try out, and published nowhere.
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.rehearsal && 'rehearsal' || 'release' }}-${{ inputs.tag }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/release/
@@ -367,11 +442,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-${{ inputs.tag }}-*
           path: ${{ runner.temp }}/release
@@ -416,6 +491,8 @@ jobs:
         # release that also contains the Apple silicon image.
         env:
           TAG: ${{ inputs.tag }}
+          # The fork publishes from its own repository, so the manifest's downloads
+          # point there rather than at MMFoundation's.
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -434,6 +511,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
           MANIFEST: ${{ steps.manifest.outputs.manifest }}
+          UPDATE_FORMAT: ${{ needs.build.outputs.update-format }}
+          WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY: ${{ vars.WALLPAPER_MACHINE_SPARKLE_PUBLIC_KEY }}
         # Drafts first, a live release is refused rather than clobbered, and Latest
         # is claimed only when no greater version is public: scripts/publish_release.py,
         # covered by scripts/tests/test_publish_release.py.
@@ -441,9 +520,42 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           directory="${RUNNER_TEMP}/release"
-          python3 scripts/publish_release.py --tag "$TAG" --notes "${directory}/notes.md" \
-            "${directory}/WallpaperMachine-${version}-arm64.dmg" \
-            "${directory}/WallpaperMachine-${version}-arm64.dmg.sha256" \
-            "${directory}/WallpaperMachine-${version}-x86_64.dmg" \
-            "${directory}/WallpaperMachine-${version}-x86_64.dmg.sha256" \
-            "$MANIFEST"
+          assets=("${directory}/WallpaperMachine-${version}-arm64.dmg" \
+                  "${directory}/WallpaperMachine-${version}-arm64.dmg.sha256" \
+                  "${directory}/WallpaperMachine-${version}-x86_64.dmg" \
+                  "${directory}/WallpaperMachine-${version}-x86_64.dmg.sha256")
+          case "$UPDATE_FORMAT" in
+            sparkle) assets+=("${directory}/WallpaperMachine-${version}-arm64.zip" "${directory}/appcast.xml") ;;
+            legacy) ;;
+            *) echo "::error::No verified update format for this build."; exit 1 ;;
+          esac
+          python3 scripts/publish_release.py --tag "$TAG" --notes "${directory}/notes.md" "${assets[@]}" "$MANIFEST"
+
+  nix-release:
+    name: Update the Nix release pin
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          # The fork hands one artifact per architecture.
+          pattern: release-${{ inputs.tag }}-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+
+      - name: Advance the published version and hash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          (cd "${RUNNER_TEMP}/release" && sha256sum -c "WallpaperMachine-${TAG#v}-arm64.dmg.sha256")
+          python3 scripts/update_nix_release.py --tag "$TAG" --repository "$REPOSITORY" \
+            "${RUNNER_TEMP}/release/WallpaperMachine-${TAG#v}-arm64.dmg"

@@ -240,14 +240,14 @@ class Layer {
     if (st.listeners === null) st.listeners = Object.create(null);
     var list = st.listeners[event];
     if (list === undefined) st.listeners[event] = list = [];
-    list.push(fn);
+    list.push(captureCallback(fn));
   }
   emit(event, payload) {
     var st = this[KEY];
     var list = st.listeners === null ? undefined : st.listeners[event];
     if (list === undefined) return;
     var count = list.length;
-    for (var i = 0; i < count; ++i) list[i](payload);
+    for (var i = 0; i < count; ++i) callInProgram(list[i].program, list[i].fn, payload);
   }
 }
 
@@ -260,7 +260,7 @@ accessor('name',
   function (v) { n.renameLayer(this[KEY].key, String(v)); });
 accessor('visible',
   function () { return n.visible(this[KEY].key); },
-  function (v) { n.setVisible(this[KEY].key, !!v); });
+  function (v) { n.setVisible(this[KEY].key, !!v, activeProgram && activeProgram.handledButton); });
 accessor('origin',
   function () { return toVec3(n.origin(this[KEY].key)); },
   function (v) { var a = vec3Parts(v); n.setOrigin(this[KEY].key, a[0], a[1], a[2]); });
@@ -291,7 +291,7 @@ accessor('alpha',
     var value = Number(v);
     if (!isFinite(value)) value = 0;
     st.alpha = value;
-    n.setAlpha(st.key, value);
+    n.setAlpha(st.key, value, activeProgram && activeProgram.handledButton);
   });
 accessor('text',
   function () { return n.text(this[KEY].key); },
@@ -494,14 +494,19 @@ function materialConstantFloats(v) {
 }
 // A constant as the material holds it (a number, or a vector of its width), or what a script
 // stored under a name the material does not have.
-function materialConstantOf(reference, index, store, key) {
-  var live = n.materialConstant(reference, index, key);
+function constantValueOf(live, store, key) {
   if (live === undefined) return store[key];
   if (live.length === 1) return live[0];
   if (live.length === 2) return new Vec2(live[0], live[1]);
   if (live.length === 3) return new Vec3(live[0], live[1], live[2]);
   if (live.length === 4) return new Vec4(live[0], live[1], live[2], live[3]);
   return live;
+}
+function materialConstantOf(reference, index, store, key) {
+  return constantValueOf(n.materialConstant(reference, index, key), store, key);
+}
+function effectPropertyOf(reference, store, key) {
+  return constantValueOf(n.effectMaterialProperty(reference, key), store, key);
 }
 function materialObjectOf(reference, index) {
   var id = reference + '\u0001' + index;
@@ -535,23 +540,23 @@ function effectObjectOf(layer, reference) {
   var found = effectCache.get(reference);
   if (found !== undefined) return found;
   var customName;
-  var object = {};
-  nativeLifetimes.set(object, function () { return n.effectExists(reference); });
-  Object.defineProperty(object, 'name', {
+  var store = Object.create(null);
+  var target = {};
+  Object.defineProperty(target, 'name', {
     get: function () { return customName !== undefined ? customName : n.effectName(reference); },
     set: function (v) { customName = v; },
     enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'visible', {
+  Object.defineProperty(target, 'visible', {
     get: function () { return n.effectVisible(reference); },
     set: function (v) { n.setEffectVisible(reference, !!v); },
     enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'getMaterialCount', {
+  Object.defineProperty(target, 'getMaterialCount', {
     value: function () { return n.effectMaterialCount(reference); },
     writable: true, enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'getMaterial', {
+  Object.defineProperty(target, 'getMaterial', {
     value: function (index) {
       var at = typeof index === 'string' ? n.effectMaterialByName(reference, index) : Number(index);
       if (!(Number.isInteger(at) && at >= 0 && at < n.effectMaterialCount(reference))) return null;
@@ -559,25 +564,55 @@ function effectObjectOf(layer, reference) {
     },
     writable: true, enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'setMaterialProperty', {
+  Object.defineProperty(target, 'setMaterialProperty', {
     value: function (name, value) {
       var values = materialConstantFloats(value);
       if (values.length > 0) n.setMaterialProperty(reference, String(name), values, typeof value === 'number');
     },
     writable: true, enumerable: false, configurable: true
   });
-  Object.defineProperty(object, 'executeMaterialFunction', {
+  Object.defineProperty(target, 'executeMaterialFunction', {
     value: function (name) { n.executeMaterialFunction(reference, String(name)); },
     writable: true, enumerable: false, configurable: true
   });
-  effectCache.set(reference, object);
-  return object;
+  Object.defineProperty(target, 'getAnimation', {
+    value: function (name) { return layer.getAnimation(name); },
+    writable: true, enumerable: false, configurable: true
+  });
+  found = new Proxy(target, {
+    get: function (obj, prop) {
+      if (typeof prop !== 'string' || prop in obj) return obj[prop];
+      return effectPropertyOf(reference, store, prop);
+    },
+    set: function (obj, prop, value) {
+      if (typeof prop !== 'string' || prop in obj) {
+        obj[prop] = value;
+        return true;
+      }
+      var values = materialConstantFloats(value);
+      if (values.length > 0 && n.setMaterialProperty(reference, prop, values, typeof value === 'number')) {
+        delete store[prop];
+      } else {
+        store[prop] = value;
+      }
+      return true;
+    }
+  });
+  nativeLifetimes.set(found, function () { return n.effectExists(reference); });
+  effectCache.set(reference, found);
+  return found;
 }
-// What a script on a keyed setting has as `thisObject`: its layer, except that
-// `getAnimation()` with no name is the setting's own animation.
-function settingObjectOf(layer, reference) {
-  var object = Object.create(layer);
-  nativeLifetimes.set(object, function () { return n.hasNode(layer[KEY].key); });
+function particleInstanceObjectOf(layer) {
+  var st = layer[KEY];
+  if (st.particleInstance === null) st.particleInstance = new ParticleInstance(st.key);
+  return st.particleInstance;
+}
+// What a script on a keyed setting has as `thisObject`: its owning object (layer, effect or
+// particle instance), except that `getAnimation()` with no name is the setting's own animation.
+function settingObjectOf(base, layer, reference) {
+  var object = Object.create(base);
+  var alive = nativeLifetimes.get(base);
+  nativeLifetimes.set(object, alive || function () { return n.hasNode(layer[KEY].key); });
   var own = null;
   Object.defineProperty(object, 'getAnimation', {
     value: function (name) {
@@ -681,13 +716,13 @@ class AnimationLayer {
       endedListeners.set(id, list);
       fileAnimationId(st.layer, id);
     }
-    list.push(fn);
+    list.push(captureCallback(fn));
   }
   removeEndedCallback(fn) {
     var st = this[KEY];
     var list = endedListeners.get(st.layer + '\u0001' + st.serial);
     if (list === undefined) return;
-    var at = list.indexOf(fn);
+    var at = list.findIndex(function (callback) { return callback.fn === fn; });
     if (at >= 0) list.splice(at, 1);
   }
 }
@@ -782,7 +817,7 @@ function notifyAnimationLayerEnded(layerKey, serial, removed) {
     for (var i = 0; i < copy.length; ++i) {
       // A listener an earlier one removed never fires.
       if (list.indexOf(copy[i]) < 0) continue;
-      try { copy[i](); } catch (e) { if (!failed) { failed = true; failure = e; } }
+      try { callInProgram(copy[i].program, copy[i].fn); } catch (e) { if (!failed) { failed = true; failure = e; } }
     }
     if (failed) reportError('layer-ended notice', failure);
   }
@@ -865,7 +900,7 @@ class Video {
     var key = this[KEY].key;
     var list = videoEndedListeners.get(key);
     if (list === undefined) videoEndedListeners.set(key, list = []);
-    list.push(fn);
+    list.push(captureCallback(fn));
   }
 }
 var videoEndedListeners = new Map();
@@ -873,7 +908,7 @@ function notifyVideoEnded(layerKey) {
   var list = videoEndedListeners.get(layerKey);
   if (list === undefined) return;
   var count = list.length;
-  for (var i = 0; i < count; ++i) list[i]();
+  for (var i = 0; i < count; ++i) callInProgram(list[i].program, list[i].fn);
 }
 
 // ---- scene API ------------------------------------------------------------
