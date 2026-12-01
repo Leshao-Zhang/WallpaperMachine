@@ -159,6 +159,10 @@ jobs:
   publish:
     name: Publish the release
     needs: build
+    # GitHub cancels a macOS job that finds no runner for long enough, and it says as much
+    # while arm64 capacity is short. A run whose other leg built still publishes what it
+    # has; the missing image is added by rerunning this release once a runner exists.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -170,49 +174,71 @@ jobs:
           path: ${{ runner.temp }}/release
           merge-multiple: true
 
-      - name: Check both disk images
+      - name: Check the disk images that arrived
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
           directory="${RUNNER_TEMP}/release"
+          found=0
           for arch in arm64 x86_64; do
             name="WallpaperMachine-${version}-${arch}.dmg"
-            if [ ! -f "${directory}/${name}" ] || [ ! -f "${directory}/${name}.sha256" ]; then
-              echo "::error::No ${name} and its checksum in the release artifacts."
-              ls -1 "${directory}" || true
+            [ -f "${directory}/${name}" ] || continue
+            if [ ! -f "${directory}/${name}.sha256" ]; then
+              echo "::error::${name} has no .sha256 sidecar."
               exit 1
             fi
             (cd "${directory}" && sha256sum -c "${name}.sha256")
             echo "### \`${name}\`" >> "$GITHUB_STEP_SUMMARY"
+            found=$((found + 1))
           done
+          if [ "${found}" -eq 0 ]; then
+            echo "::error::No disk image in this run's artifacts."
+            ls -1 "${directory}" 2>/dev/null || true
+            exit 1
+          fi
+          if [ "${found}" -lt 2 ]; then
+            echo "::warning::One architecture built; the release carries only its image."
+          fi
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
           DRAFT: ${{ inputs.draft }}
-        # A release that exists fails here rather than being clobbered: delete it
-        # deliberately and run this again.
+        # A second run for the same tag uploads into the release that already exists, which
+        # is how the image a cancelled job owed gets added later. Only this workflow's own
+        # asset names are replaced.
         run: |
           set -euo pipefail
           version="${TAG#v}"
           directory="${RUNNER_TEMP}/release"
           notes="${RUNNER_TEMP}/notes.md"
+          assets=()
+          images=""
+          for arch in arm64 x86_64; do
+            name="WallpaperMachine-${version}-${arch}.dmg"
+            [ -f "${directory}/${name}" ] || continue
+            assets+=("${directory}/${name}" "${directory}/${name}.sha256")
+            case "${arch}" in
+              arm64) images="${images}- \`${name}\` — Apple silicon (\`macos-15\`)"$'\n' ;;
+              x86_64) images="${images}- \`${name}\` — Intel (\`macos-15-intel\`)"$'\n' ;;
+            esac
+          done
           cat > "${notes}" <<NOTES
-          Built by GitHub Actions from \`${TAG}\`: one native disk image per CPU.
+          Built by GitHub Actions from \`${TAG}\`: a native disk image per CPU built in this run.
 
-          - \`WallpaperMachine-${version}-arm64.dmg\` — Apple silicon (\`macos-15\`)
-          - \`WallpaperMachine-${version}-x86_64.dmg\` — Intel (\`macos-15-intel\`)
-
+          ${images}
           These builds are signed ad hoc and not notarized, so macOS asks once:
           right-click the app → **Open**, or **System Settings → Privacy & Security →
           Open Anyway**. Verify a download against its \`.sha256\` sidecar
-          (\`shasum -a 256 -c WallpaperMachine-${version}-arm64.dmg.sha256\`).
+          (\`shasum -a 256 -c <the image name>.sha256\`).
           NOTES
-          gh release create "$TAG" --verify-tag ${DRAFT:+--draft} --title "$TAG" --notes-file "${notes}" \
-            "${directory}/WallpaperMachine-${version}-arm64.dmg" \
-            "${directory}/WallpaperMachine-${version}-arm64.dmg.sha256" \
-            "${directory}/WallpaperMachine-${version}-x86_64.dmg" \
-            "${directory}/WallpaperMachine-${version}-x86_64.dmg.sha256"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --notes-file "${notes}"
+          else
+            gh release create "$TAG" --verify-tag ${DRAFT:+--draft} --title "$TAG" \
+              --notes-file "${notes}" "${assets[@]}"
+          fi
