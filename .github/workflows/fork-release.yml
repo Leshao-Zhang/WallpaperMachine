@@ -14,6 +14,11 @@
 # it, or run this by hand with an existing tag to rebuild one. The build applies the
 # tag's version to the tree with `scripts/bump_version.py --apply`, as upstream's
 # rehearsal does, so the bundle and the image name carry the tag's version.
+#
+# Upstream compiles the Icon Composer `.icon` in its own `macos-26` job, because Xcode 26's
+# actool crashes on most of those compiles on macOS 15. A `macos-26` job of this fork's
+# never left the queue, so each build tries the icon itself and carries on without it
+# rather than failing the release; the asset catalog still compiles either way.
 name: Fork release
 
 on:
@@ -39,37 +44,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  app-icon:
-    # `build` waits for this job, so the icon is compiled once. It has to be macOS 26:
-    # on macOS 15, Xcode 26's actool crashes on most .icon compiles.
-    name: App icon (macOS 26)
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - name: Compile the app icon
-        run: |
-          set -euo pipefail
-          # shellcheck disable=SC2010 # Xcode bundle names carry no odd characters
-          xcode="$(ls -d /Applications/Xcode_26*.app | grep -iv beta | sort -V | tail -n 1)"
-          sudo xcode-select -s "${xcode}"
-          python3 scripts/build.py --compile-app-icon "${RUNNER_TEMP}/app-icon"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-icon
-          path: ${{ runner.temp }}/app-icon/
-          if-no-files-found: error
-          retention-days: 3
-
   build:
     name: Build (${{ matrix.arch }})
-    # The icon job is about a minute against this job's ten, and taking it first keeps
-    # the artifact lookup upstream does by hand out of this workflow.
-    needs: app-icon
     strategy:
       fail-fast: false
       matrix:
@@ -98,18 +74,26 @@ jobs:
           save-object-cache: "false"
           reuse-renderer-build: "true"
 
+      - name: Compile the app icon
+        # A macOS 26 job would compile this once for both images, but a `macos-26` job of
+        # this fork's sat in the queue until it was cancelled. Compiling here costs about
+        # a minute per build, and a crash in actool leaves the app without its icon rather
+        # than failing a release: the asset catalog compiles either way.
+        id: icon
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 scripts/build.py --compile-app-icon "${RUNNER_TEMP}/app-icon"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
       - name: Build
         run: |
           set -euo pipefail
           xcodebuild -version
           python3 scripts/build.py --configuration Release --no-app-icon
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: app-icon
-          path: ${{ runner.temp }}/app-icon
-
       - name: Add the app icon
+        if: steps.icon.outputs.available == 'true'
         run: python3 scripts/build.py --configuration Release --install-app-icon "${RUNNER_TEMP}/app-icon"
 
       - name: Package
