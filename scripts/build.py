@@ -19,6 +19,7 @@ import argparse
 from datetime import datetime
 import os
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import subprocess
@@ -42,6 +43,20 @@ ASSET_CATALOG = APP / "Resources/Assets.xcassets"
 # Info.plist keys (CFBundleIconFile, CFBundleIconName) that name them.
 APP_ICON_OUTPUTS = ("Assets.car", "AppIcon.icns")
 APP_ICON_PLIST = "partial-info.plist"
+
+
+def homebrew_prefix():
+    """The Homebrew tree this machine builds against.
+
+    The script tests (`scripts/test.py --python-only`) run where Homebrew is not
+    installed, and they call `main()`, so a missing `brew` must not raise. The
+    fallback is still the right guess for the CPU: an Intel Mac's Homebrew lives
+    in /usr/local.
+    """
+    try:
+        return subprocess.check_output(["brew", "--prefix"], text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "/usr/local" if platform.machine() == "x86_64" else "/opt/homebrew"
 
 
 def run(args, cwd=ROOT, env=None, stage="build"):
@@ -224,7 +239,7 @@ def main():
     # when both trees exist (an Apple silicon Mac with a Rosetta Homebrew, or an
     # Intel Mac whose Homebrew lives in /usr/local). Callers' --xcode-setting
     # values still come last, so one can override it.
-    settings.append("HOMEBREW_PREFIX=" + subprocess.check_output(["brew", "--prefix"], text=True).strip())
+    settings.append("HOMEBREW_PREFIX=" + homebrew_prefix())
     settings += args.xcode_setting
     run(["xcodebuild", "-project", XCODEPROJ.name, "-scheme", "WallpaperMachine", "-configuration", args.configuration, "-derivedDataPath", BUILD, *options, "build", *settings], env=env, stage=f"xcodebuild-{args.configuration}")
     if compiled_icon:
