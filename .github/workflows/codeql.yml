@@ -46,9 +46,13 @@ jobs:
           - { language: actions, build-mode: none, runner: ubuntu-latest }
           - { language: python, build-mode: none, runner: ubuntu-latest }
           - { language: rust, build-mode: none, runner: ubuntu-latest }
-          # macOS 26 for the same reason as the Test workflow's native job: actool
-          # compiles the Debug app's icon there.
-          - { language: swift, build-mode: manual, runner: macos-26 }
+          # macos-15, not macos-26. The icon is the only reason this build wants macOS 26
+          # (actool crashes compiling `.icon` on macOS 15), and the traced build leaves
+          # the icon out below, so macOS 15 builds it. macos-26 is a preview image whose
+          # pool is small: on this fork no macos-26 job was ever acquired
+          # ("The job was not acquired by Runner of type hosted even after multiple
+          # attempts"), while macos-15 arm64 runners do start here.
+          - { language: swift, build-mode: manual, runner: macos-15 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     permissions:
@@ -93,6 +97,10 @@ jobs:
         # prepare-build installed (github/codeql-action#3978), so CompileMetalFile fails.
         # The Metal sources carry no Swift, and their library is only loaded at run time,
         # so the traced build leaves them out.
+        # The icon is left out too, since macOS 15's actool crashes on `.icon`: this is
+        # what `--no-app-icon` does in scripts/build.py, spelled out here because the
+        # Metal exclusion already uses the same setting, and a second
+        # EXCLUDED_SOURCE_FILE_NAMES= would replace it instead of adding to it.
         # The tracer is an x86_64 process, so ARCHS=$(NATIVE_ARCH_ACTUAL) would link
         # the arm64 renderer libraries as Intel. These three settings apply only here.
         # ONLY_ACTIVE_ARCH stays YES in the project, which would keep the tracer's slice.
@@ -102,7 +110,8 @@ jobs:
             --xcode-setting COMPILATION_CACHE_ENABLE_CACHING=NO \
             --xcode-setting SWIFT_ENABLE_COMPILE_CACHE=NO \
             --xcode-setting SWIFT_USE_INTEGRATED_DRIVER=NO \
-            --xcode-setting 'EXCLUDED_SOURCE_FILE_NAMES=*.metal' \
+            --xcode-setting 'EXCLUDED_SOURCE_FILE_NAMES=*.metal AppIcon.icon' \
+            --xcode-setting ASSETCATALOG_COMPILER_APPICON_NAME= \
             --xcode-setting ARCHS=arm64 \
             --xcode-setting EXCLUDED_ARCHS=x86_64 \
             --xcode-setting ONLY_ACTIVE_ARCH=NO
